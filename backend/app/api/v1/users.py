@@ -1,0 +1,44 @@
+from fastapi import APIRouter, status
+
+from app.api.deps import CurrentUser, DbSession
+from app.schemas.user import PasswordChange, PreferencesOut, PreferencesUpdate, UserOut, UserUpdate
+from app.services import auth as auth_service
+
+router = APIRouter(prefix="/users", tags=["users"])
+
+
+@router.get("/me", response_model=UserOut)
+def get_me(user: CurrentUser):
+    return user
+
+
+@router.patch("/me", response_model=UserOut)
+def update_me(data: UserUpdate, user: CurrentUser, db: DbSession):
+    for k, v in data.model_dump(exclude_unset=True, exclude_none=True).items():
+        setattr(user, k, v)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.get("/me/preferences", response_model=PreferencesOut)
+def get_preferences(user: CurrentUser):
+    return user.preferences
+
+
+@router.put("/me/preferences", response_model=PreferencesOut)
+def update_preferences(data: PreferencesUpdate, user: CurrentUser, db: DbSession):
+    prefs = user.preferences
+    values = data.model_dump(exclude_unset=True)
+    for k, v in values.items():
+        if v is None and k != "default_reminder_minutes":
+            continue
+        setattr(prefs, k, v)
+    db.commit()
+    db.refresh(prefs)
+    return prefs
+
+
+@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(data: PasswordChange, user: CurrentUser, db: DbSession):
+    auth_service.change_password(db, user, data.current_password, data.new_password)
