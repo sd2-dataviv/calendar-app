@@ -71,6 +71,14 @@ services:
       redis:
         condition: service_healthy
 
+  mailpit:
+    # Dev SMTP catcher: every e-mail the app sends shows up at http://localhost:8025
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend

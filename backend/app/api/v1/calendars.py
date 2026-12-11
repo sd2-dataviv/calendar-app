@@ -1,9 +1,10 @@
 import uuid
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, File, Response, UploadFile, status
 from sqlalchemy import func, select, update
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.config import settings
 from app.core.errors import AppError
 from app.models import Calendar, Task
 from app.repositories import calendars as repo
@@ -15,6 +16,8 @@ from app.schemas.calendar import (
     CategoryOut,
     CategoryUpdate,
 )
+from app.schemas.event import ImportResult
+from app.services import ics as ics_service
 
 router = APIRouter(tags=["calendars"])
 
@@ -34,6 +37,41 @@ def create_calendar(data: CalendarCreate, user: CurrentUser, db: DbSession):
     db.commit()
     db.refresh(cal)
     return cal
+
+
+def _ics_response(content: bytes, name: str) -> Response:
+    return Response(
+        content=content,
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{ics_service.export_filename(name)}"'},
+    )
+
+
+@router.get("/calendars/export.ics", response_class=Response, responses={200: {"content": {"text/calendar": {}}}})
+def export_all_calendars(user: CurrentUser, db: DbSession):
+    """All of the user's calendars as one iCalendar file."""
+    return _ics_response(ics_service.export_calendars(db, repo.list_calendars(db, user.id), "My Calendar"), "My Calendar")
+
+
+@router.get(
+    "/calendars/{calendar_id}/export.ics",
+    response_class=Response,
+    responses={200: {"content": {"text/calendar": {}}}},
+)
+def export_calendar(calendar_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    """One calendar as an iCalendar (.ics) file."""
+    cal = repo.get_calendar(db, user.id, calendar_id)
+    return _ics_response(ics_service.export_calendars(db, [cal], cal.name), cal.name)
+
+
+@router.post("/calendars/{calendar_id}/import", response_model=ImportResult)
+def import_calendar(
+    calendar_id: uuid.UUID, user: CurrentUser, db: DbSession, file: UploadFile = File(...)
+):
+    """Import an .ics file into this calendar. Events are matched by UID, so re-importing updates them."""
+    cal = repo.get_calendar(db, user.id, calendar_id)
+    content = file.file.read(settings.ics_max_bytes + 1)  # sync endpoint: runs in the threadpool
+    return ics_service.import_ics(db, user, cal, content)
 
 
 @router.patch("/calendars/{calendar_id}", response_model=CalendarOut)

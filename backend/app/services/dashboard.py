@@ -5,10 +5,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Task, User
-from app.models.enums import EventStatus, TaskStatus
-from app.repositories import events as event_repo
+from app.models.enums import TaskStatus
 from app.repositories import notifications as notif_repo
 from app.schemas.dashboard import DashboardSummary
+from app.services.events import expand_range
 from app.services.time_utils import event_occurs_on, local_day_bounds, utcnow
 
 UPCOMING_DAYS = 7
@@ -22,19 +22,15 @@ def get_summary(db: Session, user: User) -> DashboardSummary:
     horizon_end = local_day_bounds(today + timedelta(days=UPCOMING_DAYS), tz)[1]
 
     # Widen by a day each side so floating all-day events are caught, then filter precisely.
-    candidates = [
-        e
-        for e in event_repo.list_events_in_range(
-            db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1)
-        )
-        if e.status != EventStatus.cancelled
-    ]
+    # Recurring series are expanded into their individual occurrences. Cancelled events are
+    # listed too (the UI strikes them through, as the calendar does) so they don't seem to vanish.
+    candidates = expand_range(db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1))
     today_events = [e for e in candidates if event_occurs_on(e, today, tz)]
-    today_ids = {e.id for e in today_events}
+    today_ids = {e.occurrence_id for e in today_events}
     upcoming = [
         e
         for e in candidates
-        if e.id not in today_ids
+        if e.occurrence_id not in today_ids
         and any(event_occurs_on(e, today + timedelta(days=d), tz) for d in range(1, UPCOMING_DAYS + 1))
     ][:20]
 

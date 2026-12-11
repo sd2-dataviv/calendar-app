@@ -41,9 +41,15 @@ export function useOpenNotification() {
   const { openDetails } = useEventUi();
   const router = useRouter();
   const markRead = useMarkNotificationRead();
-  return (n: Pick<AppNotification, "event_id" | "task_id"> & { id?: string; read_at?: string | null }) => {
+  return (
+    n: Pick<AppNotification, "event_id" | "task_id"> & {
+      id?: string;
+      read_at?: string | null;
+      occurrence_start_at?: string | null;
+    },
+  ) => {
     if (n.id && !n.read_at) markRead.mutate(n.id);
-    if (n.event_id) openDetails(n.event_id);
+    if (n.event_id) openDetails(n.event_id, n.occurrence_start_at);
     else if (n.task_id) router.push("/dashboard/tasks");
   };
 }

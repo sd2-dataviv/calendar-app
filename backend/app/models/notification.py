@@ -32,6 +32,8 @@ class Reminder(UUIDPk, Timestamped, Base):
     )
     minutes_before: Mapped[int] = mapped_column(Integer, nullable=False)
     remind_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Start of the occurrence this reminder is for (recurring reminders roll forward).
+    occurrence_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     event: Mapped["Event | None"] = relationship(back_populates="reminders")  # noqa: F821
@@ -57,3 +59,5 @@ class Notification(UUIDPk, Timestamped, Base):
         ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    occurrence_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -29,6 +29,8 @@ export const eventFormSchema = z
     status: z.enum(["confirmed", "tentative", "cancelled"]),
     reminders: z.array(z.number().int().min(0)).max(5, "At most 5 reminders"),
     attendees: z.array(z.object({ email: z.email("Invalid email"), name: z.string() })).max(100),
+    /** RFC 5545 rule; "" = does not repeat. */
+    rrule: z.string().max(500),
   })
   .superRefine((v, ctx) => {
     if (v.allDay) {
@@ -96,6 +98,7 @@ export function initialEventValues(opts: {
       status: event.status,
       reminders: event.reminders.map((r) => r.minutes_before),
       attendees: event.attendees.map((a) => ({ email: a.email, name: a.name ?? "" })),
+      rrule: event.rrule ?? "",
     };
   }
 
@@ -138,6 +141,7 @@ export function initialEventValues(opts: {
     status: "confirmed" as EventStatus,
     reminders: !allDay && defaultReminder !== null ? [defaultReminder] : [],
     attendees: [],
+    rrule: "",
   };
 }
 
@@ -157,5 +161,6 @@ export function eventFormToPayload(v: EventFormValues, tz: string): EventPayload
     category_id: v.categoryId || null,
     reminders: [...new Set(v.reminders)].sort((a, b) => a - b),
     attendees: v.attendees.map((a) => ({ email: a.email.trim(), name: a.name.trim() || null })),
+    rrule: v.rrule.trim() || null,
   };
 }

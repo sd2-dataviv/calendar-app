@@ -1,7 +1,14 @@
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from app.models import Event
+
+
+class EventLike(Protocol):
+    all_day: bool
+    start_at: datetime
+    end_at: datetime
 
 
 def utcnow() -> datetime:
@@ -35,7 +42,8 @@ def effective_start(event: Event) -> datetime:
     return event.start_at
 
 
-def event_occurs_on(event: Event, day: date, tz_name: str) -> bool:
+def event_occurs_on(event: "Event | EventLike", day: date, tz_name: str) -> bool:
+    """Works on rows and on serialized occurrences (anything with all_day/start_at/end_at)."""
     if event.all_day:
         return event.start_at.date() <= day < event.end_at.astimezone(UTC).date()
     start, end = local_day_bounds(day, tz_name)

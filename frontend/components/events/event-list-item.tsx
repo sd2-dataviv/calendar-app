@@ -1,6 +1,6 @@
 "use client";
 
-import { MapPin } from "lucide-react";
+import { MapPin, Repeat } from "lucide-react";
 
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
@@ -25,6 +25,7 @@ export function EventListItem({ event, showDate = false, dateLabel }: { event: C
       <span className="w-1 shrink-0 rounded-full" style={{ backgroundColor: color }} />
       <span className="min-w-0 flex-1">
         <span className={cn("block truncate text-sm font-medium", event.status === "cancelled" && "line-through opacity-60")}>
+          {event.is_recurring && <Repeat className="mr-1 inline size-3 align-[-1px] text-muted-foreground" aria-label="Repeats" />}
           {event.title}
         </span>
         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">

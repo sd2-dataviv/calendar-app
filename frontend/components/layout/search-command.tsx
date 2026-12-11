@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, ListTodo, Search } from "lucide-react";
+import { ArrowRight, CalendarDays, ListTodo, Search, SlidersHorizontal } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -86,12 +86,24 @@ export function SearchCommand() {
               <CommandEmpty>No results for &ldquo;{q}&rdquo;</CommandEmpty>
             )}
             {!q && <p className="py-6 text-center text-sm text-muted-foreground">Type to search titles, locations and notes</p>}
+            <CommandGroup>
+              <CommandItem
+                value="advanced-search"
+                onSelect={() => {
+                  close();
+                  router.push(q ? `/dashboard/search?q=${encodeURIComponent(q)}` : "/dashboard/search");
+                }}
+              >
+                {q ? <ArrowRight className="text-muted-foreground" /> : <SlidersHorizontal className="text-muted-foreground" />}
+                <span className="flex-1">{q ? <>See all results for &ldquo;{q}&rdquo;</> : "Advanced search with filters"}</span>
+              </CommandItem>
+            </CommandGroup>
             {data && data.events.length > 0 && (
               <CommandGroup heading="Events">
                 {data.events.map((e) => (
                   <CommandItem
-                    key={e.id}
-                    value={`event-${e.id}`}
+                    key={e.occurrence_id || e.id}
+                    value={`event-${e.occurrence_id || e.id}`}
                     onSelect={() => {
                       close();
                       openDetails(e);

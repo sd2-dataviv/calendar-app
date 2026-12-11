@@ -12,5 +12,6 @@ class NotificationOut(ORMModel):
     body: str | None
     event_id: uuid.UUID | None
     task_id: uuid.UUID | None
+    occurrence_start_at: datetime | None = None
     read_at: datetime | None
     created_at: datetime

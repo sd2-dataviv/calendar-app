@@ -102,7 +102,7 @@ export default function OverviewPage() {
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat icon={CalendarCheck2} label="Events today" value={data?.today_events.length ?? "–"} tone="bg-indigo-500/10 text-indigo-600 dark:text-indigo-400" />
+        <Stat icon={CalendarCheck2} label="Events today" value={data ? data.today_events.filter((e) => e.status !== "cancelled").length : "–"} tone="bg-indigo-500/10 text-indigo-600 dark:text-indigo-400" />
         <Stat icon={ListTodo} label="Open tasks" value={data?.open_task_count ?? "–"} tone="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" />
         <Stat icon={AlertTriangle} label="Overdue tasks" value={data?.overdue_tasks.length ?? "–"} tone="bg-red-500/10 text-red-600 dark:text-red-400" />
         <Stat icon={Bell} label="Unread alerts" value={data?.unread_notifications ?? "–"} tone="bg-amber-500/10 text-amber-600 dark:text-amber-400" />
@@ -123,7 +123,7 @@ export default function OverviewPage() {
               ) : data?.today_events.length ? (
                 <div className="grid gap-0.5">
                   {data.today_events.map((e) => (
-                    <EventListItem key={e.id} event={e} />
+                    <EventListItem key={e.occurrence_id || e.id} event={e} />
                   ))}
                 </div>
               ) : (
@@ -158,7 +158,7 @@ export default function OverviewPage() {
                     </h3>
                     <div className="grid gap-0.5">
                       {events.map((e) => (
-                        <EventListItem key={e.id} event={e} />
+                        <EventListItem key={e.occurrence_id || e.id} event={e} />
                       ))}
                     </div>
                   </div>

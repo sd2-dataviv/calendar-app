@@ -18,3 +18,5 @@ class SearchResults(BaseModel):
     query: str
     events: list[EventOut]
     tasks: list[TaskOut]
+    event_total: int = 0
+    task_total: int = 0

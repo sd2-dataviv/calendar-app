@@ -51,5 +51,7 @@ def test_search_events_and_tasks(user):
     assert [t["title"] for t in r["tasks"]] == ["Prepare review slides"]
     assert user.get("/search", params={"q": "board"}).json()["events"][0]["location"] == "Board room"
     # LIKE wildcards are treated literally.
-    assert user.get("/search", params={"q": "%"}).json() == {"query": "%", "events": [], "tasks": []}
+    assert user.get("/search", params={"q": "%"}).json() == {
+        "query": "%", "events": [], "tasks": [], "event_total": 0, "task_total": 0
+    }
     assert user.get("/search", params={"q": ""}).status_code == 422

@@ -1,6 +1,7 @@
 "use client";
 
-import { Bell, CalendarDays, Clock, MapPin, Pencil, Tag, Trash2, Users } from "lucide-react";
+import { Bell, CalendarDays, Clock, MapPin, Pencil, Repeat, Tag, Trash2, Users } from "lucide-react";
+import { useState } from "react";
 
 import { ColorDot } from "@/components/common/color-dot";
 import {
@@ -19,8 +20,16 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useDeleteEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
-import { formatEventWhen, reminderLabel } from "@/lib/datetime";
+import { useEventUi } from "@/hooks/use-event-ui";
+import { allDayRange, formatEventWhen, reminderLabel, utcToLocalParts } from "@/lib/datetime";
+import { describeRule, isOccurrence } from "@/lib/recurrence";
 import type { CalendarEvent } from "@/types";
+
+/** "Weekly on Mon, Wed, until 5 Mar 2027" for an event, in its own zone. */
+export function eventRecurrenceText(event: CalendarEvent): string {
+  const startDate = event.all_day ? allDayRange(event).startDate : utcToLocalParts(event.start_at, event.timezone).date;
+  return describeRule(event.rrule, { startDate, tz: event.all_day ? "UTC" : event.timezone });
+}
 
 export function EventDetails({
   event,
@@ -32,7 +41,9 @@ export function EventDetails({
   onEdit: (event: CalendarEvent) => void;
 }) {
   const { prefs } = useAuth();
+  const { askScope } = useEventUi();
   const del = useDeleteEvent();
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const color = event?.category?.color ?? event?.calendar.color ?? "#6366f1";
 
   return (
@@ -59,6 +70,14 @@ export function EventDetails({
                     {event.status}
                   </Badge>
                 </div>
+              )}
+              {event.is_recurring && event.rrule && (
+                <Row icon={Repeat}>
+                  <span>{eventRecurrenceText(event)}</span>
+                  {event.recurring_event_id && event.id !== event.recurring_event_id && (
+                    <span className="block text-xs text-muted-foreground">This occurrence was edited individually.</span>
+                  )}
+                </Row>
               )}
               {event.location && (
                 <Row icon={MapPin}>
@@ -98,9 +117,17 @@ export function EventDetails({
             </div>
 
             <DialogFooter className="gap-2 sm:justify-between">
-              <AlertDialog>
+              <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
                 <AlertDialogTrigger asChild>
-                  <Button variant="destructive">
+                  <Button
+                    variant="destructive"
+                    onClick={async (e) => {
+                      if (!isOccurrence(event)) return; // single events / whole series confirm in the alert dialog
+                      e.preventDefault();
+                      const scope = await askScope("delete");
+                      if (scope) del.mutate({ event, scope }, { onSuccess: () => onOpenChange(false) });
+                    }}
+                  >
                     <Trash2 /> Delete
                   </Button>
                 </AlertDialogTrigger>
@@ -108,13 +135,14 @@ export function EventDetails({
                   <AlertDialogHeader>
                     <AlertDialogTitle>Delete this event?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      &ldquo;{event.title}&rdquo; and its reminders will be permanently removed.
+                      &ldquo;{event.title}&rdquo;{event.is_recurring ? " and every occurrence in the series" : ""} will be
+                      permanently removed, along with reminders.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <AlertDialogAction
-                      onClick={() => del.mutate(event.id, { onSuccess: () => onOpenChange(false) })}
+                      onClick={() => del.mutate({ event }, { onSuccess: () => onOpenChange(false) })}
                     >
                       Delete
                     </AlertDialogAction>

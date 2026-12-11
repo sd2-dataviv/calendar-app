@@ -24,6 +24,7 @@ const base: EventFormValues = {
   status: "confirmed",
   reminders: [10],
   attendees: [],
+  rrule: "",
 };
 
 const issues = (v: unknown) => {

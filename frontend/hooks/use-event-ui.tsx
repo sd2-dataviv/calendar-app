@@ -1,19 +1,38 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type { EventDefaults } from "@/components/events/event-form";
 import { EventDetails } from "@/components/events/event-details";
 import { EventModal } from "@/components/events/event-modal";
+import { ScopeDialog, type ScopeAction } from "@/components/events/scope-dialog";
 import { errorMessage } from "@/lib/api";
+import { occurrenceKey } from "@/lib/recurrence";
 import { eventService } from "@/services";
-import type { CalendarEvent } from "@/types";
+import type { CalendarEvent, RecurrenceScope } from "@/types";
+
+/** A generated occurrence of a series master, shaped like the API's expanded instances. */
+export function occurrenceOf(master: CalendarEvent, start: string): CalendarEvent {
+  const duration = Date.parse(master.end_at) - Date.parse(master.start_at);
+  const startIso = new Date(Date.parse(start)).toISOString().replace(".000Z", "Z");
+  return {
+    ...master,
+    start_at: startIso,
+    end_at: new Date(Date.parse(start) + duration).toISOString().replace(".000Z", "Z"),
+    occurrence_id: `${master.id}:${occurrenceKey(startIso)}`,
+    recurring_event_id: master.id,
+    original_start_at: startIso,
+  };
+}
 
 interface EventUiValue {
   openCreate: (defaults?: EventDefaults) => void;
   openEdit: (event: CalendarEvent) => void;
-  openDetails: (eventOrId: CalendarEvent | string) => void;
+  /** Show an event; given an id (e.g. from a notification) it is fetched, optionally at one occurrence. */
+  openDetails: (eventOrId: CalendarEvent | string, occurrenceStart?: string | null) => void;
+  /** Ask which part of a recurring series a change applies to. Resolves null if cancelled. */
+  askScope: (action: ScopeAction) => Promise<RecurrenceScope | null>;
   hiddenCalendars: Set<string>;
   toggleCalendar: (id: string) => void;
   showAllCalendars: () => void;
@@ -28,6 +47,21 @@ export function EventUiProvider({ children }: { children: React.ReactNode }) {
   });
   const [details, setDetails] = useState<CalendarEvent | null>(null);
   const [hiddenCalendars, setHidden] = useState<Set<string>>(new Set());
+  const [scopeAction, setScopeAction] = useState<ScopeAction | null>(null);
+  const scopeResolver = useRef<((s: RecurrenceScope | null) => void) | null>(null);
+
+  const askScope = useCallback((action: ScopeAction) => {
+    scopeResolver.current?.(null); // a newer prompt supersedes an unanswered one
+    setScopeAction(action);
+    return new Promise<RecurrenceScope | null>((resolve) => {
+      scopeResolver.current = resolve;
+    });
+  }, []);
+  const resolveScope = useCallback((scope: RecurrenceScope | null) => {
+    scopeResolver.current?.(scope);
+    scopeResolver.current = null;
+    setScopeAction(null);
+  }, []);
 
   useEffect(() => {
     try {
@@ -59,18 +93,20 @@ export function EventUiProvider({ children }: { children: React.ReactNode }) {
     setDetails(null);
     setModal({ open: true, event });
   }, []);
-  const openDetails = useCallback(async (eventOrId: CalendarEvent | string) => {
+  const openDetails = useCallback(async (eventOrId: CalendarEvent | string, occurrenceStart?: string | null) => {
     if (typeof eventOrId !== "string") return setDetails(eventOrId);
     try {
-      setDetails(await eventService.get(eventOrId));
+      const ev = await eventService.get(eventOrId);
+      const isMaster = ev.is_recurring && !ev.recurring_event_id;
+      setDetails(isMaster && occurrenceStart ? occurrenceOf(ev, occurrenceStart) : ev);
     } catch (e) {
       toast.error(errorMessage(e, "Event not found"));
     }
   }, []);
 
   const value = useMemo(
-    () => ({ openCreate, openEdit, openDetails, hiddenCalendars, toggleCalendar, showAllCalendars }),
-    [openCreate, openEdit, openDetails, hiddenCalendars, toggleCalendar, showAllCalendars],
+    () => ({ openCreate, openEdit, openDetails, askScope, hiddenCalendars, toggleCalendar, showAllCalendars }),
+    [openCreate, openEdit, openDetails, askScope, hiddenCalendars, toggleCalendar, showAllCalendars],
   );
 
   return (
@@ -83,6 +119,7 @@ export function EventUiProvider({ children }: { children: React.ReactNode }) {
         onOpenChange={(open) => setModal((m) => ({ ...m, open }))}
       />
       <EventDetails event={details} onOpenChange={(o) => !o && setDetails(null)} onEdit={openEdit} />
+      <ScopeDialog action={scopeAction} onResolve={resolveScope} />
     </EventUiContext.Provider>
   );
 }

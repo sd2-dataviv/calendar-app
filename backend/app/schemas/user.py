@@ -14,6 +14,7 @@ class PreferencesOut(ORMModel):
     time_format: TimeFormat
     default_reminder_minutes: int | None
     theme: Theme
+    email_notifications: bool
 
 
 class PreferencesUpdate(BaseModel):
@@ -23,6 +24,7 @@ class PreferencesUpdate(BaseModel):
     time_format: TimeFormat | None = None
     default_reminder_minutes: int | None = Field(default=None, ge=0, le=40320)
     theme: Theme | None = None
+    email_notifications: bool | None = None
 
 
 class UserOut(ORMModel):

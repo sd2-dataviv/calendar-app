@@ -30,6 +30,7 @@ const DEFAULT_PREFS: Preferences = {
   time_format: "12h",
   default_reminder_minutes: 10,
   theme: "system",
+  email_notifications: false,
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);

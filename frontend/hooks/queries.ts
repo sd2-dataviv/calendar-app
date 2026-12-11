@@ -4,6 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { toast } from "sonner";
 
 import { errorMessage } from "@/lib/api";
+import { deleteEvent, saveEvent } from "@/lib/event-actions";
 import {
   calendarService,
   categoryService,
@@ -12,9 +13,10 @@ import {
   notificationService,
   taskService,
   type EventQuery,
+  type SearchQuery,
   type TaskQuery,
 } from "@/services";
-import type { EventPayload, TaskPayload } from "@/types";
+import type { CalendarEvent, EventPayload, RecurrenceScope, TaskPayload } from "@/types";
 
 export const keys = {
   calendars: ["calendars"] as const,
@@ -25,6 +27,8 @@ export const keys = {
   dashboard: ["dashboard"] as const,
   notifications: ["notifications"] as const,
   search: (q: string) => ["search", q] as const,
+  advancedSearch: (q: SearchQuery) => ["search", "advanced", q] as const,
+  meta: ["meta"] as const,
 };
 
 export const useCalendars = () => useQuery({ queryKey: keys.calendars, queryFn: calendarService.list });
@@ -47,6 +51,17 @@ export const useTasks = (q: TaskQuery) =>
 
 export const useDashboard = () => useQuery({ queryKey: keys.dashboard, queryFn: dashboardService.summary });
 
+export const useMeta = () => useQuery({ queryKey: keys.meta, queryFn: dashboardService.meta, staleTime: Infinity });
+
+export function useAdvancedSearch(q: SearchQuery | null) {
+  return useQuery({
+    queryKey: keys.advancedSearch(q ?? {}),
+    queryFn: ({ signal }) => dashboardService.advancedSearch(q!, signal),
+    enabled: !!q,
+    placeholderData: keepPreviousData,
+  });
+}
+
 /** Invalidate everything derived from events/tasks. */
 function useInvalidateSchedule() {
   const qc = useQueryClient();
@@ -59,14 +74,30 @@ function useInvalidateSchedule() {
   };
 }
 
+export interface SaveEventVars {
+  /** The event (or occurrence) being edited; omit to create. */
+  target?: CalendarEvent | null;
+  data: EventPayload;
+  scope?: RecurrenceScope;
+  /** Toast text; false for none. */
+  message?: string | false;
+}
+
+const SCOPE_TEXT: Record<RecurrenceScope, string> = {
+  this: "",
+  following: " (this and following events)",
+  all: " (all events)",
+};
+
 export function useSaveEvent() {
   const invalidate = useInvalidateSchedule();
   return useMutation({
-    mutationFn: ({ id, data }: { id?: string; data: EventPayload }) =>
-      id ? eventService.update(id, data) : eventService.create(data),
+    mutationFn: ({ target, data, scope }: SaveEventVars) => saveEvent(target, data, scope),
+    onSettled: invalidate,
     onSuccess: (_, vars) => {
-      invalidate();
-      toast.success(vars.id ? "Event updated" : "Event created");
+      if (vars.message === false) return;
+      const scoped = vars.target?.is_recurring && vars.scope ? SCOPE_TEXT[vars.scope] : "";
+      toast.success(vars.message ?? (vars.target ? `Event updated${scoped}` : "Event created"));
     },
   });
 }
@@ -74,10 +105,10 @@ export function useSaveEvent() {
 export function useDeleteEvent() {
   const invalidate = useInvalidateSchedule();
   return useMutation({
-    mutationFn: (id: string) => eventService.remove(id),
-    onSuccess: () => {
+    mutationFn: ({ event, scope }: { event: CalendarEvent; scope?: RecurrenceScope }) => deleteEvent(event, scope),
+    onSuccess: (_, vars) => {
       invalidate();
-      toast.success("Event deleted");
+      toast.success(`Event deleted${vars.event.is_recurring && vars.scope ? SCOPE_TEXT[vars.scope] : ""}`);
     },
     onError: (e) => toast.error(errorMessage(e)),
   });

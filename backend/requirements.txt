@@ -13,3 +13,5 @@ celery[redis]~=5.7.0
 redis~=8.2.0
 python-dateutil>=2.9
 tzdata>=2024.1
+icalendar~=7.3.3
+python-multipart~=0.0.34

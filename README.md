@@ -2,7 +2,7 @@
 
 A full-stack calendar web app for personal and professional scheduling. It has its own interface, REST API, database, authentication and reminder engine.
 
-**Version 1.0, Phase 1 (MVP)** includes:
+**Phase 1 (MVP)** includes:
 - Authentication.
 - A dashboard.
 - Day, week, month and year calendar views.
@@ -11,6 +11,14 @@ A full-stack calendar web app for personal and professional scheduling. It has i
 - In-app and browser notifications.
 - Search.
 - Settings.
+
+**Phase 2** adds:
+- Recurring events (RFC 5545 rules), with "this event / this and following / all events" editing and deleting.
+- Drag-and-drop moving and resizing.
+- Conflict warnings.
+- E-mail notifications (opt-in per user).
+- iCalendar (.ics) import and export.
+- Advanced search with filters, and multi-select filters on the Events page.
 
 | Layer | Technology |
 | --- | --- |
@@ -37,14 +45,16 @@ docker compose up --build
 | http://localhost:3000 | Web app (register an account to start) |
 | http://localhost:8000/docs | Swagger UI (click **Authorize** and paste an `access_token`) |
 | http://localhost:8000/redoc | ReDoc API reference |
+| http://localhost:8025 | Mailpit: every e-mail the app sends in development lands here |
 | `localhost:5433` | PostgreSQL (user/password `calendar`) for local tools |
 
-`docker compose up` starts six services: `db`, `redis`, `backend`, `worker`, `beat` and `frontend`. The backend runs `alembic upgrade head` on start. The backend and frontend source folders are bind-mounted, so code changes reload automatically.
+`docker compose up` starts seven services: `db`, `redis`, `backend`, `worker`, `beat`, `mailpit` and `frontend`. The backend runs `alembic upgrade head` on start. The backend and frontend source folders are bind-mounted, so code changes reload automatically. The Celery `worker` and `beat` don't reload: run `docker compose restart worker beat` after changing task or reminder code.
 
 ### Running the tests
 
 ```bash
-# Backend: API, authorization, reminder and timezone tests (separate calendar_test database)
+# Backend: API, authorization, recurrence, reminder, ICS, e-mail, search and timezone tests
+# (separate calendar_test database)
 docker compose exec backend pytest
 
 # Frontend: unit and component tests, lint, type-check and production build
@@ -129,6 +139,37 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 - A task with a due date gets a single reminder at the due time. The reminder is removed when the task is completed.
 - Dispatch uses `SELECT … FOR UPDATE SKIP LOCKED` inside one transaction. It is idempotent and safe to run on several workers.
 
+### Recurring events
+- A series is one row (the *master*) with an RRULE, expanded in the event's own time zone, so "09:00 every Monday" stays at 09:00 across DST changes.
+- Supported rule parts: `FREQ` (daily, weekly, monthly, yearly), `INTERVAL`, `COUNT` or `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`. Rules are validated and normalized (`UNTIL` is always stored in UTC). `COUNT` is capped at 1000.
+- Each occurrence is generated when a range is listed. It has a stable `occurrence_id` (`<series id>:<original start in UTC>`).
+- **This event** creates an *override* row (`recurring_event_id` + `original_start_at`). Deleting one occurrence adds it to the master's `exdates`.
+- **This and following** ends the old series just before the occurrence (`UNTIL`) and starts a new series there. If the rule is unchanged, a `COUNT` is split between the two.
+- **All events** edits the master. When editing from an occurrence, the UI applies the same time shift to the series. Changing the series' timing or rule discards its overrides and deleted occurrences, because they no longer line up.
+- A series' reminder rows *roll*. After firing for one occurrence, a row is re-armed for the next one. Deleted occurrences are skipped, and edited occurrences carry their own reminders.
+
+### Conflicts
+- `GET /events/conflicts` lists timed, non-cancelled events (including recurring occurrences) that overlap a window.
+- The event form warns as you edit times, and the calendar shows a toast after a drag.
+- Conflicts are advisory: saving is never blocked.
+
+### E-mail
+- E-mail is on when `SMTP_HOST` is set. Each user opts in under **Settings → E-mail notifications**.
+- After the dispatcher commits a batch of notifications, it queues one `send_notification_email` task per notification. The task retries with backoff on SMTP errors.
+- Sending is idempotent through `notifications.emailed_at`.
+
+### iCalendar import and export
+- **Export** (one calendar or all) writes:
+  - an RRULE, EXDATE and RECURRENCE-ID for each series and its overrides;
+  - VTIMEZONE blocks;
+  - VALARMs, attendees, categories and status.
+- **Import** accepts:
+  - IANA or Windows time zone names, UTC, floating and date-only values;
+  - `DTEND` or `DURATION`;
+  - cancelled RECURRENCE-IDs, which are imported as deleted occurrences.
+- Events are matched on UID, so re-importing a file updates the events it created. An event with an unsupported rule (for example, hourly) is imported as its first occurrence, and the import result explains why.
+- Files are limited to 5 MB and 5000 events.
+
 ### Refresh tokens
 - Refresh tokens are opaque. Only their SHA-256 hash is stored.
 - A token is rotated each time it is used.
@@ -155,12 +196,17 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 | POST | `/users/me/password` | Change password |
 | GET / POST · PATCH / DELETE | `/calendars` · `/calendars/{id}` | Calendars (personal / professional). The default calendar can't be deleted. |
 | GET / POST · PATCH / DELETE | `/categories` · `/categories/{id}` | Event categories and colors |
-| GET | `/events?start=&end=[&type=][&calendar_id=][&category_id=]` | Events overlapping a window (max 400 days) |
-| POST · GET / PUT / DELETE | `/events` · `/events/{id}` | Event CRUD. The body includes `reminders` and `attendees`. |
+| GET | `/events?start=&end=[&type=][&calendar_id=…][&category_id=…][&status=…]` | Event instances overlapping a window (max 400 days), recurring series expanded. List filters can repeat. |
+| POST · GET / PUT / DELETE | `/events` · `/events/{id}` | Event CRUD for a single event, a whole series or an edited occurrence. The body includes `reminders`, `attendees` and `rrule`. |
+| PUT / DELETE | `/events/{id}/occurrences/{key}?scope=this\|following` | Edit or delete one occurrence of a series, or it and all later ones. `key` is the original start in UTC, `YYYYMMDDTHHMMSSZ`. |
+| GET | `/events/conflicts?start=&end=[&exclude=…]` | Timed events overlapping a window |
+| GET | `/calendars/export.ics` · `/calendars/{id}/export.ics` | iCalendar export (all calendars or one) |
+| POST | `/calendars/{id}/import` | iCalendar import (multipart `file`). Returns `{created, updated, skipped, errors}`. |
 | GET | `/tasks?status=&priority=&due_before=&due_after=&limit=&offset=` | Paginated tasks |
 | POST · GET / PUT / PATCH / DELETE | `/tasks` · `/tasks/{id}` | Task CRUD |
 | GET · POST | `/notifications` · `/notifications/unread-count` · `/notifications/{id}/read` · `/notifications/read-all` | Notifications |
-| GET | `/search?q=` | Search event titles, locations and descriptions, and task titles and descriptions |
+| GET | `/search?q=&start=&end=&calendar_id=&category_id=&event_status=&task_status=&priority=&attendee=&types=&limit=&offset=` | Search events and tasks. Needs a term or a filter. With both `start` and `end`, recurring events are expanded into matching occurrences. |
+| GET | `/meta` | Server capabilities, e.g. `{"email_enabled": true}` |
 | GET | `/dashboard/summary` | Today's and upcoming events, overdue and due-today tasks, unread count |
 | GET | `/health` | Liveness and database check |
 
@@ -182,6 +228,11 @@ All settings come from `.env`. See [.env.example](.env.example).
 | `COOKIE_SECURE` | `false` | Set to `true` behind HTTPS |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated |
 | `REMINDER_POLL_SECONDS` | `30` | Beat schedule interval |
+| `SMTP_HOST` / `SMTP_PORT` | `mailpit` / `1025` in `.env.example` | Empty `SMTP_HOST` turns e-mail off |
+| `SMTP_USER` / `SMTP_PASSWORD` | empty | Login is skipped when `SMTP_USER` is empty |
+| `SMTP_FROM` | `My Calendar <no-reply@…>` | Sender address |
+| `SMTP_STARTTLS` / `SMTP_SSL` | `false` / `false` | Use one of them with a real provider (port 587 / 465) |
+| `APP_URL` | `http://localhost:3000` | Base for links inside e-mails |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Inlined into the frontend at build time |
 
 ### Database migrations
@@ -211,18 +262,13 @@ Still to do:
 - Automated PostgreSQL backups.
 - Log aggregation and monitoring.
 - A Redis-backed rate limiter.
+- A real SMTP provider in place of Mailpit (set the `SMTP_*` variables).
 
 ---
 
 ## Roadmap
 
-- **Phase 2:**
-  - Recurring events (an `rrule` column is already reserved on `events`) with exceptions.
-  - Drag-and-drop rescheduling.
-  - Conflict detection.
-  - Email notifications.
-  - ICS import and export.
-  - Advanced filtering.
+- **Phase 2:** done (see the top of this file).
 - **Phase 3:**
   - Scheduling assistant.
   - Analytics.

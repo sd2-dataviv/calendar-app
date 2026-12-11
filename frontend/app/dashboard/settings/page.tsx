@@ -1,8 +1,8 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Download, Mail, Plus, Trash2, Upload } from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { FormField } from "@/components/common/form-field";
@@ -12,14 +12,25 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { keys, useCalendars, useCategories } from "@/hooks/queries";
+import { Switch } from "@/components/ui/switch";
+import { keys, useCalendars, useCategories, useMeta } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { browserNotificationsSupported, requestBrowserNotifications } from "@/hooks/use-notifications";
 import { errorMessage } from "@/lib/api";
 import { reminderLabel, REMINDER_OPTIONS } from "@/lib/datetime";
 import { calendarService, categoryService, userService } from "@/services";
-import type { Calendar, CalendarType, CalendarViewName, Category, Preferences, ThemePref, TimeFormat } from "@/types";
+import type {
+  Calendar,
+  CalendarType,
+  CalendarViewName,
+  Category,
+  ImportResult,
+  Preferences,
+  ThemePref,
+  TimeFormat,
+} from "@/types";
 
 const NO_REMINDER = "none";
 
@@ -72,7 +83,11 @@ function PreferencesCard() {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Preferences>(prefs);
   const [busy, setBusy] = useState(false);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(prefs);
+  // E-mail notifications are saved by their own card.
+  const withoutEmail = ({ email_notifications, ...rest }: Preferences) => (void email_notifications, rest);
+  const draftRest = withoutEmail(draft);
+  const prefsRest = withoutEmail(prefs);
+  const dirty = JSON.stringify(draftRest) !== JSON.stringify(prefsRest);
   const set = <K extends keyof Preferences>(k: K, v: Preferences[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
   return (
@@ -156,7 +171,7 @@ function PreferencesCard() {
             onClick={async () => {
               setBusy(true);
               try {
-                const saved = await userService.updatePreferences(draft);
+                const saved = await userService.updatePreferences(draftRest);
                 const tzChanged = saved.timezone !== prefs.timezone;
                 setPrefs(saved);
                 setDraft(saved);
@@ -214,6 +229,187 @@ function BrowserNotificationsCard() {
             Send test
           </Button>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function EmailNotificationsCard() {
+  const { prefs, setPrefs } = useAuth();
+  const { data: meta } = useMeta();
+  const [busy, setBusy] = useState(false);
+  const available = meta?.email_enabled ?? false;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Mail className="size-4" /> E-mail notifications
+        </CardTitle>
+        <CardDescription>Also send event reminders and task due alerts to your e-mail address.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        <div className="flex items-center gap-3">
+          <Switch
+            id="email-notifications"
+            checked={prefs.email_notifications}
+            disabled={busy || (!available && !prefs.email_notifications)}
+            onCheckedChange={async (on) => {
+              setBusy(true);
+              try {
+                setPrefs(await userService.updatePreferences({ email_notifications: on }));
+                toast.success(on ? "E-mail notifications on" : "E-mail notifications off");
+              } catch (err) {
+                toast.error(errorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+          <Label htmlFor="email-notifications">Send reminders by e-mail</Label>
+        </div>
+        {meta && !available && (
+          <p className="text-xs text-muted-foreground">
+            E-mail isn&apos;t configured on this server (set SMTP_HOST), so only in-app and browser notifications are sent.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const ALL_CALENDARS = "__all__";
+
+function ImportExportCard() {
+  const { data: calendars = [] } = useCalendars();
+  const qc = useQueryClient();
+  const [exportId, setExportId] = useState(ALL_CALENDARS);
+  const [importId, setImportId] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState<"export" | "import" | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const targetId = importId || calendars.find((c) => c.is_default)?.id || "";
+
+  const doExport = async () => {
+    setBusy("export");
+    try {
+      const cal = calendars.find((c) => c.id === exportId);
+      const blob = await calendarService.exportIcs(cal?.id);
+      const name = (cal?.name ?? "My Calendar").replace(/[^\w\- ]+/g, "_").trim() || "calendar";
+      downloadBlob(blob, `${name}.ics`);
+    } catch (err) {
+      toast.error(errorMessage(err, "Export failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doImport = async () => {
+    if (!file || !targetId) return;
+    setBusy("import");
+    setResult(null);
+    try {
+      const r = await calendarService.importIcs(targetId, file);
+      setResult(r);
+      qc.invalidateQueries({ queryKey: ["events"] });
+      qc.invalidateQueries({ queryKey: keys.dashboard });
+      toast.success(`Imported ${r.created + r.updated} event${r.created + r.updated === 1 ? "" : "s"}`);
+      setFile(null);
+      if (fileRef.current) fileRef.current.value = "";
+    } catch (err) {
+      toast.error(errorMessage(err, "Import failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Import &amp; export</CardTitle>
+        <CardDescription>
+          iCalendar (.ics) files work with Google Calendar, Outlook and Apple Calendar. Re-importing a file updates the
+          events it created instead of duplicating them.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-5">
+        <div className="grid gap-2">
+          <Label>Export</Label>
+          <div className="flex flex-wrap gap-2">
+            <Select value={exportId} onValueChange={setExportId}>
+              <SelectTrigger className="w-56" aria-label="Calendar to export">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_CALENDARS}>All calendars</SelectItem>
+                {calendars.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" onClick={doExport} disabled={busy !== null}>
+              <Download /> {busy === "export" ? "Exporting…" : "Download .ics"}
+            </Button>
+          </div>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="ics-file">Import</Label>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              ref={fileRef}
+              id="ics-file"
+              type="file"
+              accept=".ics,text/calendar"
+              className="w-64"
+              onChange={(e) => {
+                setFile(e.target.files?.[0] ?? null);
+                setResult(null);
+              }}
+            />
+            <Select value={targetId} onValueChange={setImportId}>
+              <SelectTrigger className="w-44" aria-label="Import into calendar">
+                <SelectValue placeholder="Calendar" />
+              </SelectTrigger>
+              <SelectContent>
+                {calendars.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button onClick={doImport} disabled={!file || !targetId || busy !== null}>
+              <Upload /> {busy === "import" ? "Importing…" : "Import"}
+            </Button>
+          </div>
+          {result && (
+            <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
+              <p>
+                {result.created} created · {result.updated} updated · {result.skipped} skipped
+              </p>
+              {result.errors.length > 0 && (
+                <ul className="mt-1 max-h-32 list-disc overflow-y-auto pl-5 text-xs text-muted-foreground">
+                  {result.errors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       </CardContent>
     </Card>
   );
@@ -443,7 +639,9 @@ export default function SettingsPage() {
       <ProfileCard />
       <PreferencesCard />
       <BrowserNotificationsCard />
+      <EmailNotificationsCard />
       <CalendarsCard />
+      <ImportExportCard />
       <CategoriesCard />
       <PasswordCard />
     </div>

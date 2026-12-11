@@ -44,7 +44,10 @@ type Query = Record<string, string | number | boolean | null | undefined | (stri
 
 export interface RequestOptions {
   method?: string;
+  /** JSON-serialized, except FormData which is sent as multipart. */
   body?: unknown;
+  /** "blob" returns the response body as a Blob (file downloads). */
+  responseType?: "json" | "blob";
   query?: Query;
   signal?: AbortSignal;
   /** Internal: skip the refresh-and-retry behaviour. */
@@ -108,14 +111,15 @@ export function refreshSession(): Promise<TokenResponse | null> {
 }
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
+  const headers: Record<string, string> = { Accept: opts.responseType === "blob" ? "*/*" : "application/json" };
+  if (opts.body !== undefined && !isForm) headers["Content-Type"] = "application/json";
   if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
   const res = await fetch(buildUrl(path, opts.query), {
     method: opts.method ?? "GET",
     headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body),
     credentials: "include",
     signal: opts.signal,
   });
@@ -127,6 +131,7 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
   }
   if (!res.ok) throw await parseError(res);
   if (res.status === 204) return undefined as T;
+  if (opts.responseType === "blob") return (await res.blob()) as T;
   return (await res.json()) as T;
 }
 

@@ -1,8 +1,9 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 
 import { ColorDot } from "@/components/common/color-dot";
@@ -14,6 +15,7 @@ import {
   type EventDefaults,
   type EventFormValues,
 } from "@/components/events/event-form";
+import { RepeatField } from "@/components/events/repeat-field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,10 +25,62 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useCalendars, useCategories, useSaveEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
+import { useEventUi } from "@/hooks/use-event-ui";
 import { ApiError, errorMessage } from "@/lib/api";
-import { REMINDER_OPTIONS } from "@/lib/datetime";
+import { REMINDER_OPTIONS, formatEventWhen, localToUtcIso } from "@/lib/datetime";
+import { selfIds } from "@/lib/event-actions";
+import { isOccurrence, reanchorRule } from "@/lib/recurrence";
 import { cn } from "@/lib/utils";
-import type { CalendarEvent } from "@/types";
+import { eventService } from "@/services";
+import type { CalendarEvent, TimeFormat } from "@/types";
+
+function useDebounced<T>(value: T, ms: number) {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+/** Advisory overlap warning for timed events; saving is never blocked. */
+function ConflictWarning({
+  range,
+  exclude,
+  tz,
+  timeFormat,
+}: {
+  range: { start: string; end: string } | null;
+  exclude: string[];
+  tz: string;
+  timeFormat: TimeFormat;
+}) {
+  const debounced = useDebounced(range, 400);
+  const { data } = useQuery({
+    queryKey: ["events", "conflicts", debounced, exclude],
+    queryFn: ({ signal }) => eventService.conflicts(debounced!.start, debounced!.end, exclude, signal),
+    enabled: !!debounced,
+    staleTime: 15_000,
+    retry: false,
+  });
+  if (!range || !data?.length) return null;
+  return (
+    <div role="status" className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+      <div className="min-w-0">
+        <p className="font-medium">Overlaps with {data.length === 1 ? "another event" : `${data.length} events`}</p>
+        <ul className="text-xs text-muted-foreground">
+          {data.slice(0, 3).map((e) => (
+            <li key={e.occurrence_id} className="truncate">
+              {e.title} · {formatEventWhen(e, tz, timeFormat)}
+            </li>
+          ))}
+          {data.length > 3 && <li>and {data.length - 3} more</li>}
+        </ul>
+      </div>
+    </div>
+  );
+}
 
 const NONE = "__none__";
 
@@ -44,17 +98,21 @@ export function EventModal({
   const { data: calendars = [] } = useCalendars();
   const { prefs } = useAuth();
   const tz = prefs.timezone;
+  const occurrence = !!event && isOccurrence(event);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{event ? "Edit event" : "New event"}</DialogTitle>
-          <DialogDescription>Times are shown in {tz.replace(/_/g, " ")}.</DialogDescription>
+          <DialogDescription>
+            Times are shown in {tz.replace(/_/g, " ")}.
+            {occurrence && " This is one event in a series: you'll choose which events to change when you save."}
+          </DialogDescription>
         </DialogHeader>
         {open && calendars.length > 0 && (
           <EventForm
-            key={event?.id ?? "new"}
+            key={event?.occurrence_id ?? "new"}
             initial={initialEventValues({
               event,
               defaults,
@@ -62,7 +120,7 @@ export function EventModal({
               calendars,
               defaultReminder: prefs.default_reminder_minutes,
             })}
-            eventId={event?.id}
+            target={event ?? null}
             tz={tz}
             onDone={() => onOpenChange(false)}
           />
@@ -74,15 +132,17 @@ export function EventModal({
 
 function EventForm({
   initial,
-  eventId,
+  target,
   tz,
   onDone,
 }: {
   initial: EventFormValues;
-  eventId?: string;
+  target: CalendarEvent | null;
   tz: string;
   onDone: () => void;
 }) {
+  const { prefs } = useAuth();
+  const { askScope } = useEventUi();
   const { data: calendars = [] } = useCalendars();
   const { data: categories = [] } = useCategories();
   const save = useSaveEvent();
@@ -96,11 +156,31 @@ function EventForm({
   const allDay = useWatch({ control, name: "allDay" });
   const startDate = useWatch({ control, name: "startDate" });
   const reminders = useWatch({ control, name: "reminders" });
+  const [startTime, endDate, endTime] = useWatch({ control, name: ["startTime", "endDate", "endTime"] });
+  const prevStartDate = useRef(startDate);
 
-  // Keep the end date from falling before the start date.
+  // Keep the end date from falling before the start date, and keep "weekly on <day>"-style
+  // repeat presets anchored to the (new) start date.
   useEffect(() => {
     if (form.getValues("endDate") < startDate) setValue("endDate", startDate);
+    if (prevStartDate.current !== startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+      const rule = form.getValues("rrule");
+      const next = reanchorRule(rule || null, prevStartDate.current, startDate) ?? "";
+      if (next !== rule) setValue("rrule", next);
+      prevStartDate.current = startDate;
+    }
   }, [startDate, form, setValue]);
+
+  let conflictRange: { start: string; end: string } | null = null;
+  if (!allDay && /^\d{2}:\d{2}$/.test(startTime) && /^\d{2}:\d{2}$/.test(endTime)) {
+    try {
+      const s = localToUtcIso(startDate, startTime, tz);
+      const e = localToUtcIso(endDate, endTime, tz);
+      if (e > s) conflictRange = { start: s, end: e };
+    } catch {
+      /* incomplete date */
+    }
+  }
 
   const toggleReminder = (m: number) =>
     setValue("reminders", reminders.includes(m) ? reminders.filter((x) => x !== m) : [...reminders, m], {
@@ -120,8 +200,13 @@ function EventForm({
 
   const onSubmit = handleSubmit(async (values) => {
     setFormError(null);
+    let scope;
+    if (target && isOccurrence(target)) {
+      scope = await askScope("edit");
+      if (!scope) return;
+    }
     try {
-      await save.mutateAsync({ id: eventId, data: eventFormToPayload(values, tz) });
+      await save.mutateAsync({ target, data: eventFormToPayload(values, tz), scope: scope ?? undefined });
       onDone();
     } catch (e) {
       setFormError(e instanceof ApiError && e.status === 422 ? errorMessage(e) : errorMessage(e, "Could not save event"));
@@ -157,6 +242,18 @@ function EventForm({
           </div>
         </FormField>
       </div>
+
+      <FormField label="Repeat" error={errors.rrule?.message}>
+        <Controller
+          control={control}
+          name="rrule"
+          render={({ field }) => (
+            <RepeatField value={field.value} onChange={field.onChange} startDate={startDate} tz={allDay ? "UTC" : tz} />
+          )}
+        />
+      </FormField>
+
+      <ConflictWarning range={conflictRange} exclude={selfIds(target)} tz={tz} timeFormat={prefs.time_format} />
 
       <div className="grid gap-3 sm:grid-cols-3">
         <FormField label="Calendar" error={errors.calendarId?.message}>
@@ -294,7 +391,7 @@ function EventForm({
           Cancel
         </Button>
         <Button type="submit" disabled={formState.isSubmitting}>
-          {formState.isSubmitting ? "Saving…" : eventId ? "Save changes" : "Create event"}
+          {formState.isSubmitting ? "Saving…" : target ? "Save changes" : "Create event"}
         </Button>
       </DialogFooter>
     </form>

@@ -4,30 +4,36 @@ import { CalendarRange, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { DateTime } from "luxon";
 import { useMemo, useState } from "react";
 
-import { ColorDot } from "@/components/common/color-dot";
 import { EmptyState } from "@/components/common/empty-state";
+import { MultiSelectFilter } from "@/components/common/multi-select-filter";
 import { EventListItem } from "@/components/events/event-list-item";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { useCategories, useEvents } from "@/hooks/queries";
+import { useCalendars, useCategories, useEvents } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
 import { eventDayKey } from "@/lib/datetime";
-import type { CalendarEvent, CalendarType } from "@/types";
+import type { CalendarEvent, CalendarType, EventStatus } from "@/types";
 
-const ALL = "__all__";
+const STATUS_OPTIONS = [
+  { value: "confirmed", label: "Confirmed" },
+  { value: "tentative", label: "Tentative" },
+  { value: "cancelled", label: "Cancelled" },
+];
 
 export default function EventsPage() {
   const { prefs } = useAuth();
   const { openCreate } = useEventUi();
   const { data: categories = [] } = useCategories();
+  const { data: calendars = [] } = useCalendars();
   const [month, setMonth] = useState(() => DateTime.now().setZone(prefs.timezone).startOf("month"));
   const [type, setType] = useState<CalendarType | null>(null);
-  const [categoryId, setCategoryId] = useState<string>(ALL);
+  const [calendarIds, setCalendarIds] = useState<string[]>([]);
+  const [categoryIds, setCategoryIds] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<EventStatus[]>([]);
   const [filter, setFilter] = useState("");
 
   const query = useMemo(
@@ -35,10 +41,13 @@ export default function EventsPage() {
       start: month.toUTC().toISO()!,
       end: month.plus({ months: 1 }).toUTC().toISO()!,
       ...(type ? { type } : {}),
-      ...(categoryId !== ALL ? { category_id: categoryId } : {}),
+      ...(calendarIds.length ? { calendar_id: calendarIds } : {}),
+      ...(categoryIds.length ? { category_id: categoryIds } : {}),
+      ...(statuses.length ? { status: statuses } : {}),
     }),
-    [month, type, categoryId],
+    [month, type, calendarIds, categoryIds, statuses],
   );
+  const filtersActive = !!type || calendarIds.length + categoryIds.length + statuses.length > 0 || !!filter;
   const { data: events, isLoading } = useEvents(query);
 
   const grouped = useMemo(() => {
@@ -87,19 +96,39 @@ export default function EventsPage() {
           <ToggleGroupItem value="personal">Personal</ToggleGroupItem>
           <ToggleGroupItem value="professional">Professional</ToggleGroupItem>
         </ToggleGroup>
-        <Select value={categoryId} onValueChange={setCategoryId}>
-          <SelectTrigger className="w-40" size="sm" aria-label="Category">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>All categories</SelectItem>
-            {categories.map((c) => (
-              <SelectItem key={c.id} value={c.id}>
-                <ColorDot color={c.color} /> {c.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <MultiSelectFilter
+          label="Calendars"
+          options={calendars.map((c) => ({ value: c.id, label: c.name, color: c.color }))}
+          selected={calendarIds}
+          onChange={setCalendarIds}
+        />
+        <MultiSelectFilter
+          label="Categories"
+          options={categories.map((c) => ({ value: c.id, label: c.name, color: c.color }))}
+          selected={categoryIds}
+          onChange={setCategoryIds}
+        />
+        <MultiSelectFilter
+          label="Status"
+          options={STATUS_OPTIONS}
+          selected={statuses}
+          onChange={(v) => setStatuses(v as EventStatus[])}
+        />
+        {filtersActive && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setType(null);
+              setCalendarIds([]);
+              setCategoryIds([]);
+              setStatuses([]);
+              setFilter("");
+            }}
+          >
+            Reset
+          </Button>
+        )}
         <Input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -128,7 +157,7 @@ export default function EventsPage() {
                 </h2>
                 <div className="grid gap-0.5">
                   {list.map((e) => (
-                    <EventListItem key={e.id} event={e} />
+                    <EventListItem key={e.occurrence_id || e.id} event={e} />
                   ))}
                 </div>
               </section>

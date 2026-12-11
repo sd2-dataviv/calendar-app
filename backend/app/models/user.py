@@ -41,6 +41,9 @@ class UserPreferences(UUIDPk, Timestamped, Base):
     )
     default_reminder_minutes: Mapped[int | None] = mapped_column(Integer, default=10, nullable=True)
     theme: Mapped[Theme] = mapped_column(str_enum(Theme, "theme"), default=Theme.system, nullable=False)
+    email_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     user: Mapped[User] = relationship(back_populates="preferences")
 

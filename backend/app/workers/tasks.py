@@ -1,9 +1,33 @@
+import logging
+import uuid
+
+from app.core.config import settings
 from app.db.session import SessionLocal
+from app.services import email as email_service
 from app.services import reminders
 from app.workers.celery_app import celery_app
+
+log = logging.getLogger(__name__)
 
 
 @celery_app.task(name="app.workers.tasks.dispatch_due_reminders")
 def dispatch_due_reminders() -> int:
+    queue: list[uuid.UUID] = []
     with SessionLocal() as db:
-        return reminders.dispatch_due_reminders(db)
+        count = reminders.dispatch_due_reminders(db, email_queue=queue if settings.email_enabled else None)
+    # Enqueued only after the notifications are committed.
+    for notification_id in queue:
+        send_notification_email.delay(str(notification_id))
+    return count
+
+
+@celery_app.task(
+    name="app.workers.tasks.send_notification_email",
+    autoretry_for=(OSError,),
+    retry_backoff=30,
+    retry_backoff_max=600,
+    max_retries=5,
+)
+def send_notification_email(notification_id: str) -> bool:
+    with SessionLocal() as db:
+        return email_service.send_notification_email(db, uuid.UUID(notification_id))

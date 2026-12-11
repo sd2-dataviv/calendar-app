@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from enum import Enum
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
@@ -40,6 +41,16 @@ class EventBase(BaseModel):
         max_length=5,
     )
     attendees: list[AttendeeIn] = Field(default_factory=list, max_length=100)
+    rrule: str | None = Field(
+        default=None,
+        max_length=500,
+        description="RFC 5545 recurrence rule, e.g. FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10. Null = single event.",
+    )
+
+    @field_validator("rrule")
+    @classmethod
+    def _blank_rrule(cls, v: str | None):
+        return v.strip() or None if v is not None else None
 
     @field_validator("reminders")
     @classmethod
@@ -78,6 +89,11 @@ class EventUpdate(EventBase):
     """Full replacement (PUT)."""
 
 
+class OccurrenceScope(str, Enum):
+    this = "this"
+    following = "following"
+
+
 class ReminderOut(ORMModel):
     id: uuid.UUID
     minutes_before: int
@@ -103,3 +119,18 @@ class EventOut(ORMModel):
     reminders: list[ReminderOut]
     created_at: datetime
     updated_at: datetime
+    # Recurrence. For an expanded occurrence `id` is the row that stores it (the series
+    # master, or an edited-occurrence override) and `occurrence_id` is unique per instance.
+    occurrence_id: str = ""
+    rrule: str | None = None
+    is_recurring: bool = False
+    recurring_event_id: uuid.UUID | None = None
+    original_start_at: datetime | None = None
+    ical_uid: str | None = None
+
+
+class ImportResult(BaseModel):
+    created: int
+    updated: int
+    skipped: int
+    errors: list[str]

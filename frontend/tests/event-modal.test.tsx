@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { EventModal } from "@/components/events/event-modal";
 import { keys } from "@/hooks/queries";
-import type { Calendar } from "@/types";
+import type { Calendar, CalendarEvent } from "@/types";
 
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
@@ -20,13 +20,33 @@ vi.mock("@/hooks/use-auth", () => ({
   }),
 }));
 
+vi.mock("@/hooks/use-event-ui", () => ({ useEventUi: () => ({ askScope: vi.fn() }) }));
+
 const calendars: Calendar[] = [{ id: "c1", name: "Personal", color: "#10b981", type: "personal", is_default: true }];
 
-function setup() {
+const json = (data: unknown) =>
+  new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+
+const clash = {
+  id: "e1",
+  occurrence_id: "e1",
+  title: "Dentist",
+  start_at: "2027-01-15T09:30:00Z",
+  end_at: "2027-01-15T10:30:00Z",
+  all_day: false,
+  timezone: "UTC",
+  status: "confirmed",
+  calendar: calendars[0],
+} as unknown as CalendarEvent;
+
+const posts = (m: ReturnType<typeof vi.fn>) =>
+  m.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST");
+
+function setup(conflicts: CalendarEvent[] = []) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(keys.calendars, calendars);
   qc.setQueryData(keys.categories, []);
-  const fetchMock = vi.fn();
+  const fetchMock = vi.fn(async (url: string) => (String(url).includes("/events/conflicts") ? json(conflicts) : json({})));
   vi.stubGlobal("fetch", fetchMock);
   render(
     <QueryClientProvider client={qc}>
@@ -56,7 +76,22 @@ describe("EventModal", () => {
     await user.type(endTime, "08:00");
     await user.click(screen.getByRole("button", { name: "Create event" }));
     expect(await screen.findByText("End must be after start")).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(posts(fetchMock)).toHaveLength(0);
+  });
+
+  it("warns about overlapping events without blocking", async () => {
+    const { fetchMock } = setup([clash]);
+    expect(await screen.findByText("Overlaps with another event", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.getByText(/Dentist/)).toBeInTheDocument();
+    const url = String(fetchMock.mock.calls.find(([u]) => String(u).includes("/events/conflicts"))![0]);
+    expect(url).toContain("start=2027-01-15T09%3A00%3A00Z");
+    expect(url).toContain("end=2027-01-15T10%3A00%3A00Z");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create event" })).toBeEnabled());
+  });
+
+  it("starts as a one-off event", () => {
+    setup();
+    expect(screen.getByRole("combobox", { name: "Repeat" })).toHaveTextContent("Does not repeat");
   });
 
   it("adds and removes attendees", async () => {

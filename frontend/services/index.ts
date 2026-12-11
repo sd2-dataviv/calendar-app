@@ -7,9 +7,12 @@ import type {
   Category,
   DashboardSummary,
   EventPayload,
+  EventStatus,
+  ImportResult,
   Page,
   Preferences,
   SearchResults,
+  ServerMeta,
   Task,
   TaskPayload,
   TaskPriority,
@@ -42,6 +45,14 @@ export const calendarService = {
   update: (id: string, data: Partial<Pick<Calendar, "name" | "color" | "type">>) =>
     api<Calendar>(`/calendars/${id}`, { method: "PATCH", body: data }),
   remove: (id: string) => api<void>(`/calendars/${id}`, { method: "DELETE" }),
+  /** iCalendar file of one calendar, or of all calendars when id is omitted. */
+  exportIcs: (id?: string) =>
+    api<Blob>(id ? `/calendars/${id}/export.ics` : "/calendars/export.ics", { responseType: "blob" }),
+  importIcs: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return api<ImportResult>(`/calendars/${id}/import`, { method: "POST", body: form });
+  },
 };
 
 export const categoryService = {
@@ -56,8 +67,12 @@ export interface EventQuery {
   start: string;
   end: string;
   type?: CalendarType;
-  category_id?: string;
+  calendar_id?: string[];
+  category_id?: string[];
+  status?: EventStatus[];
 }
+
+export type OccurrenceScopeParam = "this" | "following";
 
 export const eventService = {
   list: (q: EventQuery, signal?: AbortSignal) => api<CalendarEvent[]>("/events", { query: { ...q }, signal }),
@@ -65,6 +80,13 @@ export const eventService = {
   create: (data: EventPayload) => api<CalendarEvent>("/events", { method: "POST", body: data }),
   update: (id: string, data: EventPayload) => api<CalendarEvent>(`/events/${id}`, { method: "PUT", body: data }),
   remove: (id: string) => api<void>(`/events/${id}`, { method: "DELETE" }),
+  updateOccurrence: (seriesId: string, key: string, data: EventPayload, scope: OccurrenceScopeParam) =>
+    api<CalendarEvent>(`/events/${seriesId}/occurrences/${key}`, { method: "PUT", body: data, query: { scope } }),
+  removeOccurrence: (seriesId: string, key: string, scope: OccurrenceScopeParam) =>
+    api<void>(`/events/${seriesId}/occurrences/${key}`, { method: "DELETE", query: { scope } }),
+  /** Timed events overlapping [start, end); `exclude` = ids of the event being edited. */
+  conflicts: (start: string, end: string, exclude: string[] = [], signal?: AbortSignal) =>
+    api<CalendarEvent[]>("/events/conflicts", { query: { start, end, exclude }, signal }),
 };
 
 export interface TaskQuery {
@@ -90,7 +112,25 @@ export const notificationService = {
   markAllRead: () => api<{ updated: number }>("/notifications/read-all", { method: "POST" }),
 };
 
+export interface SearchQuery {
+  q?: string;
+  start?: string;
+  end?: string;
+  calendar_id?: string[];
+  category_id?: string[];
+  event_status?: EventStatus[];
+  task_status?: TaskStatus[];
+  priority?: TaskPriority[];
+  attendee?: string;
+  types?: ("events" | "tasks")[];
+  limit?: number;
+  offset?: number;
+}
+
 export const dashboardService = {
   summary: () => api<DashboardSummary>("/dashboard/summary"),
   search: (q: string, signal?: AbortSignal) => api<SearchResults>("/search", { query: { q, limit: 8 }, signal }),
+  advancedSearch: (q: SearchQuery, signal?: AbortSignal) =>
+    api<SearchResults>("/search", { query: { ...q }, signal }),
+  meta: () => api<ServerMeta>("/meta"),
 };

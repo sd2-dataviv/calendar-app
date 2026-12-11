@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   ListChecks,
   Plus,
+  Search,
   Settings,
 } from "lucide-react";
 import Link from "next/link";
@@ -34,6 +35,7 @@ const NAV = [
   { href: "/dashboard/calendar?type=personal", label: "Personal", icon: Heart },
   { href: "/dashboard/events", label: "Events", icon: CalendarRange },
   { href: "/dashboard/tasks", label: "My Tasks", icon: ListChecks },
+  { href: "/dashboard/search", label: "Search", icon: Search },
   { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ] as const;
