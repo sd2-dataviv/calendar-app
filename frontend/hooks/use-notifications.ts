@@ -5,6 +5,8 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 
 import { keys } from "@/hooks/queries";
+import { useAuth } from "@/hooks/use-auth";
+import { wantsBrowserPopup } from "@/lib/notify-prefs";
 import { notificationService } from "@/services";
 
 export const POLL_MS = 30_000;
@@ -25,11 +27,14 @@ export async function requestBrowserNotifications(): Promise<NotificationPermiss
  */
 export function useNotificationPoller(onOpen?: (n: { event_id: string | null; task_id: string | null }) => void) {
   const qc = useQueryClient();
+  const { prefs } = useAuth();
   const seen = useRef<Set<string> | null>(null);
   const onOpenRef = useRef(onOpen);
+  const prefsRef = useRef(prefs);
   useEffect(() => {
     onOpenRef.current = onOpen;
-  }, [onOpen]);
+    prefsRef.current = prefs;
+  }, [onOpen, prefs]);
 
   const query = useQuery({
     queryKey: [...keys.notifications, "unread"],
@@ -49,9 +54,22 @@ export function useNotificationPoller(onOpen?: (n: { event_id: string | null; ta
     if (!fresh.length) return;
     fresh.forEach((n) => seen.current!.add(n.id));
     qc.invalidateQueries({ queryKey: keys.dashboard });
+    if (fresh.some((n) => n.type === "calendar_shared")) {
+      // Someone shared (or changed access to) a calendar: refresh the sidebar and events.
+      qc.invalidateQueries({ queryKey: keys.calendars });
+      qc.invalidateQueries({ queryKey: ["events"] });
+    }
     for (const n of fresh.slice(0, 3)) {
-      toast(n.title, { description: n.body ?? undefined, action: onOpenRef.current ? { label: "View", onClick: () => onOpenRef.current?.(n) } : undefined });
-      if (browserNotificationsSupported() && Notification.permission === "granted") {
+      const openable = !!(n.event_id || n.task_id);
+      toast(n.title, {
+        description: n.body?.split("\n")[0] ?? undefined,
+        action: onOpenRef.current && openable ? { label: "View", onClick: () => onOpenRef.current?.(n) } : undefined,
+      });
+      if (
+        browserNotificationsSupported() &&
+        Notification.permission === "granted" &&
+        wantsBrowserPopup(prefsRef.current, n.type)
+      ) {
         try {
           const native = new Notification(n.title, { body: n.body ?? undefined, tag: n.id });
           native.onclick = () => {

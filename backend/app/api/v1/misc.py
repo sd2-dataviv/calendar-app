@@ -24,7 +24,7 @@ def health(db: DbSession) -> dict[str, str]:
 @router.get("/meta", tags=["health"])
 def meta() -> dict[str, bool]:
     """Server capabilities the UI adapts to."""
-    return {"email_enabled": settings.email_enabled}
+    return {"email_enabled": settings.email_enabled, "assistant_enabled": settings.assistant_enabled}
 
 
 @router.get("/dashboard/summary", response_model=DashboardSummary, tags=["dashboard"])

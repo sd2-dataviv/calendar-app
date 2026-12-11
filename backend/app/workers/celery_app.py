@@ -16,5 +16,15 @@ celery_app.conf.update(
             "schedule": float(settings.reminder_poll_seconds),
             "options": {"expires": float(settings.reminder_poll_seconds)},
         },
+        "send-digests": {
+            "task": "app.workers.tasks.send_digests",
+            "schedule": 60.0,
+            "options": {"expires": 60.0},
+        },
+        "send-pending-emails": {
+            "task": "app.workers.tasks.send_pending_emails",
+            "schedule": float(settings.reminder_poll_seconds),
+            "options": {"expires": float(settings.reminder_poll_seconds)},
+        },
     },
 )

@@ -2,8 +2,8 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 
 import { ColorDot } from "@/components/common/color-dot";
@@ -15,6 +15,7 @@ import {
   type EventDefaults,
   type EventFormValues,
 } from "@/components/events/event-form";
+import { FindTime } from "@/components/events/find-time";
 import { RepeatField } from "@/components/events/repeat-field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,8 +27,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useCalendars, useCategories, useSaveEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
+import { writableCalendars } from "@/lib/access";
 import { ApiError, errorMessage } from "@/lib/api";
-import { REMINDER_OPTIONS, formatEventWhen, localToUtcIso } from "@/lib/datetime";
+import { REMINDER_OPTIONS, formatEventWhen, localToUtcIso, utcToLocalParts } from "@/lib/datetime";
 import { selfIds } from "@/lib/event-actions";
 import { isOccurrence, reanchorRule } from "@/lib/recurrence";
 import { cn } from "@/lib/utils";
@@ -95,7 +97,8 @@ export function EventModal({
   event?: CalendarEvent | null;
   defaults?: EventDefaults;
 }) {
-  const { data: calendars = [] } = useCalendars();
+  const { data: allCalendars = [] } = useCalendars();
+  const calendars = writableCalendars(allCalendars);
   const { prefs } = useAuth();
   const tz = prefs.timezone;
   const occurrence = !!event && isOccurrence(event);
@@ -143,11 +146,13 @@ function EventForm({
 }) {
   const { prefs } = useAuth();
   const { askScope } = useEventUi();
-  const { data: calendars = [] } = useCalendars();
+  const { data: allCalendars = [] } = useCalendars();
+  const calendars = writableCalendars(allCalendars);
   const { data: categories = [] } = useCategories();
   const save = useSaveEvent();
   const [formError, setFormError] = useState<string | null>(null);
   const [attendeeInput, setAttendeeInput] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
 
   const form = useForm<EventFormValues>({ resolver: zodResolver(eventFormSchema), defaultValues: initial });
   const { register, control, handleSubmit, setValue, formState } = form;
@@ -157,7 +162,16 @@ function EventForm({
   const startDate = useWatch({ control, name: "startDate" });
   const reminders = useWatch({ control, name: "reminders" });
   const [startTime, endDate, endTime] = useWatch({ control, name: ["startTime", "endDate", "endTime"] });
+  const calendarId = useWatch({ control, name: "calendarId" });
+  const attendeeValues = useWatch({ control, name: "attendees" });
   const prevStartDate = useRef(startDate);
+  // Categories and reminders are personal: on someone else's calendar they stay the owner's.
+  const ownCalendar = allCalendars.find((c) => c.id === calendarId)?.access_role === "owner";
+  const prevCalendar = useRef(calendarId);
+  useEffect(() => {
+    if (prevCalendar.current !== calendarId && !ownCalendar) setValue("categoryId", "");
+    prevCalendar.current = calendarId;
+  }, [calendarId, ownCalendar, setValue]);
 
   // Keep the end date from falling before the start date, and keep "weekly on <day>"-style
   // repeat presets anchored to the (new) start date.
@@ -181,6 +195,23 @@ function EventForm({
       /* incomplete date */
     }
   }
+
+  const durationMinutes = conflictRange
+    ? Math.round((Date.parse(conflictRange.end) - Date.parse(conflictRange.start)) / 60000) || 30
+    : 30;
+  const attendeeEmails = useMemo(
+    () => (attendeeValues ?? []).map((a) => a.email).filter(Boolean),
+    [attendeeValues],
+  );
+  const pickSlot = (slot: { start: string; end: string }) => {
+    const s = utcToLocalParts(slot.start, tz);
+    const e = utcToLocalParts(slot.end, tz);
+    setValue("startDate", s.date, { shouldValidate: true });
+    setValue("startTime", s.time, { shouldValidate: true });
+    setValue("endDate", e.date, { shouldValidate: true });
+    setValue("endTime", e.time, { shouldValidate: true });
+    setFindOpen(false);
+  };
 
   const toggleReminder = (m: number) =>
     setValue("reminders", reminders.includes(m) ? reminders.filter((x) => x !== m) : [...reminders, m], {
@@ -243,6 +274,24 @@ function EventForm({
         </FormField>
       </div>
 
+      {!allDay && (
+        <div className="-mt-2 flex justify-end">
+          <Button type="button" variant="ghost" size="sm" aria-expanded={findOpen} onClick={() => setFindOpen((o) => !o)}>
+            <Sparkles /> {findOpen ? "Hide suggestions" : "Find a time"}
+          </Button>
+        </div>
+      )}
+      {!allDay && findOpen && (
+        <FindTime
+          durationMinutes={durationMinutes}
+          fromDate={startDate}
+          tz={tz}
+          timeFormat={prefs.time_format}
+          attendees={attendeeEmails}
+          onPick={pickSlot}
+        />
+      )}
+
       <FormField label="Repeat" error={errors.rrule?.message}>
         <Controller
           control={control}
@@ -269,6 +318,7 @@ function EventForm({
                   {calendars.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
                       <ColorDot color={c.color} /> {c.name}
+                      {c.owner && <span className="text-xs text-muted-foreground">· {c.owner.full_name}</span>}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -281,8 +331,16 @@ function EventForm({
             control={control}
             name="categoryId"
             render={({ field }) => (
-              <Select value={field.value || NONE} onValueChange={(v) => field.onChange(v === NONE ? "" : v)}>
-                <SelectTrigger className="w-full" aria-label="Category">
+              <Select
+                value={field.value || NONE}
+                onValueChange={(v) => field.onChange(v === NONE ? "" : v)}
+                disabled={!ownCalendar}
+              >
+                <SelectTrigger
+                  className="w-full"
+                  aria-label="Category"
+                  title={ownCalendar ? undefined : "Categories are personal; not available on calendars shared with you"}
+                >
                   <SelectValue placeholder="None" />
                 </SelectTrigger>
                 <SelectContent>
@@ -321,6 +379,7 @@ function EventForm({
         <Input id="ev-location" placeholder="Add a location or meeting link" {...register("location")} />
       </FormField>
 
+      {ownCalendar ? (
       <FormField label="Reminders" error={errors.reminders?.message}>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Reminders">
           {REMINDER_OPTIONS.map((o) => {
@@ -342,6 +401,11 @@ function EventForm({
           })}
         </div>
       </FormField>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          This calendar belongs to someone else: its reminders go to the owner.
+        </p>
+      )}
 
       <FormField label="Attendees" error={errors.attendees?.find?.((a) => a?.email)?.email?.message}>
         <div className="flex gap-2">

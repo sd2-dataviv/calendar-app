@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, CalendarDays, Clock, MapPin, Pencil, Repeat, Tag, Trash2, Users } from "lucide-react";
+import { Bell, CalendarDays, Clock, Lock, MapPin, Pencil, Repeat, Tag, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 
 import { ColorDot } from "@/components/common/color-dot";
@@ -18,9 +18,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useDeleteEvent } from "@/hooks/queries";
+import { useCalendars, useDeleteEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
+import { canEdit, ROLE_LABEL } from "@/lib/access";
 import { allDayRange, formatEventWhen, reminderLabel, utcToLocalParts } from "@/lib/datetime";
 import { describeRule, isOccurrence } from "@/lib/recurrence";
 import type { CalendarEvent } from "@/types";
@@ -43,8 +44,11 @@ export function EventDetails({
   const { prefs } = useAuth();
   const { askScope } = useEventUi();
   const del = useDeleteEvent();
+  const { data: calendars = [] } = useCalendars();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const color = event?.category?.color ?? event?.calendar.color ?? "#6366f1";
+  const owner = event ? calendars.find((c) => c.id === event.calendar_id)?.owner : null;
+  const editable = canEdit(event);
 
   return (
     <Dialog open={!!event} onOpenChange={onOpenChange}>
@@ -89,7 +93,17 @@ export function EventDetails({
                   <ColorDot color={event.calendar.color} /> {event.calendar.name}
                   <span className="text-muted-foreground capitalize">· {event.calendar.type}</span>
                 </span>
+                {owner && (
+                  <span className="block text-xs text-muted-foreground">
+                    Shared by {owner.full_name} · {ROLE_LABEL[event.access]}
+                  </span>
+                )}
               </Row>
+              {event.access === "free_busy" && (
+                <Row icon={Lock}>
+                  <span className="text-muted-foreground">Details are private: you can only see that this time is busy.</span>
+                </Row>
+              )}
               {event.category && (
                 <Row icon={Tag}>
                   <span className="flex items-center gap-1.5">
@@ -116,6 +130,7 @@ export function EventDetails({
               )}
             </div>
 
+            {editable && (
             <DialogFooter className="gap-2 sm:justify-between">
               <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
                 <AlertDialogTrigger asChild>
@@ -153,6 +168,7 @@ export function EventDetails({
                 <Pencil /> Edit
               </Button>
             </DialogFooter>
+            )}
           </>
         )}
       </DialogContent>

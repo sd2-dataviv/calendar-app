@@ -22,7 +22,7 @@ vi.mock("@/hooks/use-auth", () => ({
 
 vi.mock("@/hooks/use-event-ui", () => ({ useEventUi: () => ({ askScope: vi.fn() }) }));
 
-const calendars: Calendar[] = [{ id: "c1", name: "Personal", color: "#10b981", type: "personal", is_default: true }];
+const calendars: Calendar[] = [{ id: "c1", name: "Personal", color: "#10b981", type: "personal", is_default: true, access_role: "owner", owner: null, share_count: 0 }];
 
 const json = (data: unknown) =>
   new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });

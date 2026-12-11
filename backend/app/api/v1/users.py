@@ -1,6 +1,7 @@
 from fastapi import APIRouter, status
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.errors import AppError
 from app.schemas.user import PasswordChange, PreferencesOut, PreferencesUpdate, UserOut, UserUpdate
 from app.services import auth as auth_service
 
@@ -30,10 +31,19 @@ def get_preferences(user: CurrentUser):
 def update_preferences(data: PreferencesUpdate, user: CurrentUser, db: DbSession):
     prefs = user.preferences
     values = data.model_dump(exclude_unset=True)
+    channels = values.pop("notification_channels", None)
     for k, v in values.items():
         if v is None and k != "default_reminder_minutes":
             continue
         setattr(prefs, k, v)
+    if channels:
+        merged = {t: dict(c) for t, c in (prefs.notification_channels or {}).items()}
+        for t, c in channels.items():
+            merged.setdefault(t, {}).update({k: v for k, v in c.items() if v is not None})
+        prefs.notification_channels = merged  # new object, so the JSONB change is detected
+    if prefs.work_end_minutes <= prefs.work_start_minutes:
+        db.rollback()
+        raise AppError("Working hours must end after they start", code="invalid_working_hours")
     db.commit()
     db.refresh(prefs)
     return prefs

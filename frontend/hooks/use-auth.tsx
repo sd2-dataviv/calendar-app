@@ -23,7 +23,7 @@ interface AuthContextValue {
   setPrefs: (prefs: Preferences) => void;
 }
 
-const DEFAULT_PREFS: Preferences = {
+export const DEFAULT_PREFS: Preferences = {
   timezone: "UTC",
   week_start: 0,
   default_view: "week",
@@ -31,6 +31,17 @@ const DEFAULT_PREFS: Preferences = {
   default_reminder_minutes: 10,
   theme: "system",
   email_notifications: false,
+  work_start_minutes: 540,
+  work_end_minutes: 1020,
+  work_days: [1, 2, 3, 4, 5],
+  notification_channels: {},
+  task_reminder_minutes: 0,
+  quiet_hours_enabled: false,
+  quiet_start_minutes: 1320,
+  quiet_end_minutes: 420,
+  daily_agenda_enabled: false,
+  weekly_report_enabled: false,
+  digest_minutes: 420,
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);

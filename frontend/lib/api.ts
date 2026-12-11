@@ -46,8 +46,8 @@ export interface RequestOptions {
   method?: string;
   /** JSON-serialized, except FormData which is sent as multipart. */
   body?: unknown;
-  /** "blob" returns the response body as a Blob (file downloads). */
-  responseType?: "json" | "blob";
+  /** "blob" returns the body as a Blob (file downloads); "response" returns the Response itself (streams). */
+  responseType?: "json" | "blob" | "response";
   query?: Query;
   signal?: AbortSignal;
   /** Internal: skip the refresh-and-retry behaviour. */
@@ -112,7 +112,7 @@ export function refreshSession(): Promise<TokenResponse | null> {
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
   const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
-  const headers: Record<string, string> = { Accept: opts.responseType === "blob" ? "*/*" : "application/json" };
+  const headers: Record<string, string> = { Accept: opts.responseType === "json" || !opts.responseType ? "application/json" : "*/*" };
   if (opts.body !== undefined && !isForm) headers["Content-Type"] = "application/json";
   if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
@@ -132,6 +132,7 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
   if (!res.ok) throw await parseError(res);
   if (res.status === 204) return undefined as T;
   if (opts.responseType === "blob") return (await res.blob()) as T;
+  if (opts.responseType === "response") return res as T;
   return (await res.json()) as T;
 }
 
@@ -142,4 +143,23 @@ export function errorMessage(err: unknown, fallback = "Something went wrong"): s
   }
   if (err instanceof Error) return err.message;
   return fallback;
+}
+
+/** Parse a newline-delimited JSON stream, yielding one object per line. */
+export async function* readNdjson<T>(res: Response): AsyncGenerator<T> {
+  if (!res.body) return;
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (value) buffer += value;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) yield JSON.parse(line) as T;
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) yield JSON.parse(buffer) as T;
 }

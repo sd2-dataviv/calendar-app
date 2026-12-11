@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamped, UUIDPk
@@ -44,6 +45,27 @@ class UserPreferences(UUIDPk, Timestamped, Base):
     email_notifications: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # --- Working hours (used by the scheduling assistant, free-slot finder and analytics) ---
+    work_start_minutes: Mapped[int] = mapped_column(Integer, default=540, server_default="540", nullable=False)
+    work_end_minutes: Mapped[int] = mapped_column(Integer, default=1020, server_default="1020", nullable=False)
+    # ISO weekdays, 1 = Monday ... 7 = Sunday.
+    work_days: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), default=lambda: [1, 2, 3, 4, 5], server_default="{1,2,3,4,5}", nullable=False
+    )
+    # --- Notification preferences ---
+    # Per-type channel switches, e.g. {"task_due": {"email": false, "browser": true}}.
+    # Missing keys take the defaults in app.schemas.user.
+    notification_channels: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}", nullable=False)
+    task_reminder_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    quiet_hours_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    quiet_start_minutes: Mapped[int] = mapped_column(Integer, default=1320, server_default="1320", nullable=False)
+    quiet_end_minutes: Mapped[int] = mapped_column(Integer, default=420, server_default="420", nullable=False)
+    daily_agenda_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    weekly_report_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    # Local time of day the agenda / report goes out.
+    digest_minutes: Mapped[int] = mapped_column(Integer, default=420, server_default="420", nullable=False)
+    last_agenda_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    last_report_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     user: Mapped[User] = relationship(back_populates="preferences")
 

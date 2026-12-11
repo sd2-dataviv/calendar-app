@@ -11,7 +11,9 @@ import {
   dashboardService,
   eventService,
   notificationService,
+  planningService,
   taskService,
+  type AvailabilityQuery,
   type EventQuery,
   type SearchQuery,
   type TaskQuery,
@@ -29,6 +31,9 @@ export const keys = {
   search: (q: string) => ["search", q] as const,
   advancedSearch: (q: SearchQuery) => ["search", "advanced", q] as const,
   meta: ["meta"] as const,
+  shares: (calendarId: string) => ["shares", calendarId] as const,
+  availability: (q: AvailabilityQuery) => ["availability", q] as const,
+  analytics: (start: string, end: string) => ["analytics", start, end] as const,
 };
 
 export const useCalendars = () => useQuery({ queryKey: keys.calendars, queryFn: calendarService.list });
@@ -62,6 +67,29 @@ export function useAdvancedSearch(q: SearchQuery | null) {
   });
 }
 
+export const useShares = (calendarId: string | null) =>
+  useQuery({
+    queryKey: keys.shares(calendarId ?? ""),
+    queryFn: () => calendarService.shares(calendarId!),
+    enabled: !!calendarId,
+  });
+
+export const useAvailability = (q: AvailabilityQuery | null) =>
+  useQuery({
+    queryKey: keys.availability(q ?? { start: "", end: "", duration_minutes: 0 }),
+    queryFn: ({ signal }) => planningService.availability(q!, signal),
+    enabled: !!q,
+    staleTime: 30_000,
+  });
+
+export const useAnalytics = (range: { start: string; end: string } | null) =>
+  useQuery({
+    queryKey: keys.analytics(range?.start ?? "", range?.end ?? ""),
+    queryFn: ({ signal }) => planningService.analytics(range!.start, range!.end, signal),
+    enabled: !!range,
+    placeholderData: keepPreviousData,
+  });
+
 /** Invalidate everything derived from events/tasks. */
 function useInvalidateSchedule() {
   const qc = useQueryClient();
@@ -71,6 +99,8 @@ function useInvalidateSchedule() {
     qc.invalidateQueries({ queryKey: ["tasks"] });
     qc.invalidateQueries({ queryKey: keys.dashboard });
     qc.invalidateQueries({ queryKey: ["search"] });
+    qc.invalidateQueries({ queryKey: ["availability"] });
+    qc.invalidateQueries({ queryKey: ["analytics"] });
   };
 }
 

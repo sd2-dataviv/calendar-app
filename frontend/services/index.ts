@@ -1,7 +1,11 @@
-import { api } from "@/lib/api";
+import { api, readNdjson } from "@/lib/api";
 import type {
+  Analytics,
+  AssistantEvent,
   AppNotification,
+  Availability,
   Calendar,
+  CalendarShare,
   CalendarEvent,
   CalendarType,
   Category,
@@ -11,12 +15,14 @@ import type {
   ImportResult,
   Page,
   Preferences,
+  PreferencesUpdate,
   SearchResults,
   ServerMeta,
   Task,
   TaskPayload,
   TaskPriority,
   TaskStatus,
+  ShareRole,
   TokenResponse,
   User,
 } from "@/types";
@@ -32,7 +38,7 @@ export const authService = {
 export const userService = {
   me: () => api<User>("/users/me"),
   update: (data: { full_name: string }) => api<User>("/users/me", { method: "PATCH", body: data }),
-  updatePreferences: (data: Partial<Preferences>) =>
+  updatePreferences: (data: PreferencesUpdate) =>
     api<Preferences>("/users/me/preferences", { method: "PUT", body: data }),
   changePassword: (current_password: string, new_password: string) =>
     api<void>("/users/me/password", { method: "POST", body: { current_password, new_password } }),
@@ -53,6 +59,14 @@ export const calendarService = {
     form.append("file", file);
     return api<ImportResult>(`/calendars/${id}/import`, { method: "POST", body: form });
   },
+  shares: (id: string) => api<CalendarShare[]>(`/calendars/${id}/shares`),
+  share: (id: string, email: string, role: ShareRole) =>
+    api<CalendarShare>(`/calendars/${id}/shares`, { method: "POST", body: { email, role } }),
+  updateShare: (id: string, shareId: string, role: ShareRole) =>
+    api<CalendarShare>(`/calendars/${id}/shares/${shareId}`, { method: "PATCH", body: { role } }),
+  removeShare: (id: string, shareId: string) => api<void>(`/calendars/${id}/shares/${shareId}`, { method: "DELETE" }),
+  /** Remove a calendar someone shared with you from your list. */
+  leave: (id: string) => api<void>(`/calendars/${id}/membership`, { method: "DELETE" }),
 };
 
 export const categoryService = {
@@ -133,4 +147,38 @@ export const dashboardService = {
   advancedSearch: (q: SearchQuery, signal?: AbortSignal) =>
     api<SearchResults>("/search", { query: { ...q }, signal }),
   meta: () => api<ServerMeta>("/meta"),
+};
+
+export interface AvailabilityQuery {
+  start: string;
+  end: string;
+  duration_minutes: number;
+  with?: string[];
+  working_hours_only?: boolean;
+  limit?: number;
+}
+
+export const planningService = {
+  availability: (q: AvailabilityQuery, signal?: AbortSignal) =>
+    api<Availability>("/availability", { query: { ...q }, signal }),
+  analytics: (start: string, end: string, signal?: AbortSignal) =>
+    api<Analytics>("/analytics", { query: { start, end }, signal }),
+};
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export const assistantService = {
+  /** One assistant turn, as a stream of progress events. */
+  async *chat(messages: ChatMessage[], signal?: AbortSignal): AsyncGenerator<AssistantEvent> {
+    const res = await api<Response>("/assistant/chat", {
+      method: "POST",
+      body: { messages },
+      responseType: "response",
+      signal,
+    });
+    yield* readNdjson<AssistantEvent>(res);
+  },
 };

@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useEvents, useSaveEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
+import { canEdit } from "@/lib/access";
 import { errorMessage } from "@/lib/api";
 import { addDays, allDayRange, allDayToUtc, formatEventWhen, rangeStrToUtc } from "@/lib/datetime";
 import { eventToPayload, selfIds } from "@/lib/event-actions";
@@ -37,15 +38,23 @@ export const FC_VIEWS: Record<CalendarViewName, string> = {
 const VIEW_NAMES = Object.keys(FC_VIEWS) as CalendarViewName[];
 
 export function toFcEvent(e: CalendarEvent): EventInput {
+  const busyOnly = e.access === "free_busy";
   const color = e.category?.color ?? e.calendar.color;
   const base = {
     id: e.occurrence_id || e.id,
-    title: e.title,
+    title: busyOnly ? `Busy · ${e.calendar.name}` : e.title,
     backgroundColor: color,
     borderColor: color,
     textColor: "#ffffff",
-    classNames: [e.status === "tentative" ? "is-tentative" : "", e.status === "cancelled" ? "is-cancelled" : ""].filter(Boolean),
-    extendedProps: { location: e.location, recurring: e.is_recurring },
+    // Only events the user may change can be dragged or resized.
+    editable: canEdit(e),
+    classNames: [
+      e.status === "tentative" ? "is-tentative" : "",
+      e.status === "cancelled" ? "is-cancelled" : "",
+      busyOnly ? "is-busy" : "",
+      e.access !== "owner" ? "is-shared" : "",
+    ].filter(Boolean),
+    extendedProps: { location: e.location, recurring: e.is_recurring && !busyOnly },
   };
   if (e.all_day) {
     const { startDate, endDate } = allDayRange(e);

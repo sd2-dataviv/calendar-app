@@ -1,12 +1,14 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Download, Mail, Plus, Trash2, Upload } from "lucide-react";
+import { Download, LogOut, Mail, Plus, Trash2, Upload, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { FormField } from "@/components/common/form-field";
 import { CalendarDialog, ColorPicker, PALETTE } from "@/components/settings/calendar-dialog";
+import { NotificationPreferencesCard, WorkingHoursCard } from "@/components/settings/preference-cards";
+import { ShareDialog } from "@/components/settings/share-dialog";
 import { TimezoneSelect } from "@/components/settings/timezone-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +20,7 @@ import { Switch } from "@/components/ui/switch";
 import { keys, useCalendars, useCategories, useMeta } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { browserNotificationsSupported, requestBrowserNotifications } from "@/hooks/use-notifications";
+import { ownCalendars, ROLE_LABEL, sharedCalendars } from "@/lib/access";
 import { errorMessage } from "@/lib/api";
 import { reminderLabel, REMINDER_OPTIONS } from "@/lib/datetime";
 import { calendarService, categoryService, userService } from "@/services";
@@ -83,10 +86,17 @@ function PreferencesCard() {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Preferences>(prefs);
   const [busy, setBusy] = useState(false);
-  // E-mail notifications are saved by their own card.
-  const withoutEmail = ({ email_notifications, ...rest }: Preferences) => (void email_notifications, rest);
-  const draftRest = withoutEmail(draft);
-  const prefsRest = withoutEmail(prefs);
+  // Only the fields shown here: the other cards save their own preferences.
+  const pick = (p: Preferences) => ({
+    timezone: p.timezone,
+    week_start: p.week_start,
+    default_view: p.default_view,
+    time_format: p.time_format,
+    default_reminder_minutes: p.default_reminder_minutes,
+    theme: p.theme,
+  });
+  const draftRest = pick(draft);
+  const prefsRest = pick(prefs);
   const dirty = JSON.stringify(draftRest) !== JSON.stringify(prefsRest);
   const set = <K extends keyof Preferences>(k: K, v: Preferences[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
@@ -291,7 +301,10 @@ function downloadBlob(blob: Blob, filename: string) {
 const ALL_CALENDARS = "__all__";
 
 function ImportExportCard() {
-  const { data: calendars = [] } = useCalendars();
+  const { data: allCalendars = [] } = useCalendars();
+  // Shared calendars can be exported if you can see their details; imports go to your own.
+  const calendars = ownCalendars(allCalendars);
+  const exportable = allCalendars.filter((c) => c.access_role !== "free_busy");
   const qc = useQueryClient();
   const [exportId, setExportId] = useState(ALL_CALENDARS);
   const [importId, setImportId] = useState("");
@@ -304,7 +317,7 @@ function ImportExportCard() {
   const doExport = async () => {
     setBusy("export");
     try {
-      const cal = calendars.find((c) => c.id === exportId);
+      const cal = exportable.find((c) => c.id === exportId);
       const blob = await calendarService.exportIcs(cal?.id);
       const name = (cal?.name ?? "My Calendar").replace(/[^\w\- ]+/g, "_").trim() || "calendar";
       downloadBlob(blob, `${name}.ics`);
@@ -352,8 +365,8 @@ function ImportExportCard() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL_CALENDARS}>All calendars</SelectItem>
-                {calendars.map((c) => (
+                <SelectItem value={ALL_CALENDARS}>All my calendars</SelectItem>
+                {exportable.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
                     {c.name}
                   </SelectItem>
@@ -415,7 +428,7 @@ function ImportExportCard() {
   );
 }
 
-function CalendarRow({ cal }: { cal: Calendar }) {
+function CalendarRow({ cal, onShare }: { cal: Calendar; onShare: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(cal.name);
   const update = async (data: Partial<Pick<Calendar, "name" | "color" | "type">>) => {
@@ -450,6 +463,9 @@ function CalendarRow({ cal }: { cal: Calendar }) {
       </Select>
       <div className="flex items-center gap-2">
         <ColorPicker value={cal.color} onChange={(c) => update({ color: c })} />
+        <Button variant="outline" size="sm" onClick={onShare} aria-label={`Share ${cal.name}`}>
+          <Users /> {cal.share_count > 0 ? cal.share_count : "Share"}
+        </Button>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -474,8 +490,10 @@ function CalendarRow({ cal }: { cal: Calendar }) {
 }
 
 function CalendarsCard() {
-  const { data: calendars = [] } = useCalendars();
+  const { data: allCalendars = [] } = useCalendars();
+  const calendars = ownCalendars(allCalendars);
   const [open, setOpen] = useState(false);
+  const [sharing, setSharing] = useState<Calendar | null>(null);
   return (
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-2">
@@ -490,10 +508,63 @@ function CalendarsCard() {
       <CardContent>
         <ul className="grid gap-2">
           {calendars.map((c) => (
-            <CalendarRow key={`${c.id}-${c.name}`} cal={c} />
+            <CalendarRow key={`${c.id}-${c.name}`} cal={c} onShare={() => setSharing(c)} />
           ))}
         </ul>
         <CalendarDialog open={open} onOpenChange={setOpen} />
+        <ShareDialog
+          calendar={sharing && (calendars.find((c) => c.id === sharing.id) ?? sharing)}
+          onOpenChange={(o) => !o && setSharing(null)}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+function SharedWithMeCard() {
+  const qc = useQueryClient();
+  const { data: calendars = [] } = useCalendars();
+  const shared = sharedCalendars(calendars);
+  if (!shared.length) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Shared with me</CardTitle>
+        <CardDescription>Calendars other people shared with you. Only the owner can change your access.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="grid gap-2">
+          {shared.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-3">
+              <span className="size-3 rounded-full" style={{ backgroundColor: c.color }} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{c.name}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {c.owner?.full_name} ({c.owner?.email})
+                </p>
+              </div>
+              <Badge variant="secondary">{ROLE_LABEL[c.access_role]}</Badge>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={async () => {
+                  if (!confirm(`Remove “${c.name}” from your calendars? ${c.owner?.full_name} can share it again.`)) return;
+                  try {
+                    await calendarService.leave(c.id);
+                    qc.invalidateQueries({ queryKey: keys.calendars });
+                    qc.invalidateQueries({ queryKey: ["events"] });
+                    qc.invalidateQueries({ queryKey: keys.dashboard });
+                    toast.success(`Removed “${c.name}”`);
+                  } catch (e) {
+                    toast.error(errorMessage(e));
+                  }
+                }}
+              >
+                <LogOut /> Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
       </CardContent>
     </Card>
   );
@@ -638,9 +709,12 @@ export default function SettingsPage() {
       <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
       <ProfileCard />
       <PreferencesCard />
+      <WorkingHoursCard />
       <BrowserNotificationsCard />
       <EmailNotificationsCard />
+      <NotificationPreferencesCard />
       <CalendarsCard />
+      <SharedWithMeCard />
       <ImportExportCard />
       <CategoriesCard />
       <PasswordCard />

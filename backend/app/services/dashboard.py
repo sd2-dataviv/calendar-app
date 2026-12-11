@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.models import Task, User
 from app.models.enums import TaskStatus
 from app.repositories import notifications as notif_repo
+from app.repositories.calendars import Access
 from app.schemas.dashboard import DashboardSummary
 from app.services.events import expand_range
 from app.services.time_utils import event_occurs_on, local_day_bounds, utcnow
@@ -24,7 +25,10 @@ def get_summary(db: Session, user: User) -> DashboardSummary:
     # Widen by a day each side so floating all-day events are caught, then filter precisely.
     # Recurring series are expanded into their individual occurrences. Cancelled events are
     # listed too (the UI strikes them through, as the calendar does) so they don't seem to vanish.
-    candidates = expand_range(db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1))
+    # Calendars shared with the user (view or edit) are included, as on the calendar page.
+    candidates = expand_range(
+        db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1), min_access=Access.view
+    )
     today_events = [e for e in candidates if event_occurs_on(e, today, tz)]
     today_ids = {e.occurrence_id for e in today_events}
     upcoming = [

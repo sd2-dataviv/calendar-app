@@ -42,7 +42,14 @@ class Reminder(UUIDPk, Timestamped, Base):
 
 class Notification(UUIDPk, Timestamped, Base):
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notifications_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_notifications_user_created", "user_id", "created_at"),
+        Index(
+            "ix_notifications_email_deferred",
+            "email_after",
+            postgresql_where=text("emailed_at IS NULL AND email_after IS NOT NULL"),
+        ),
+    )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -61,3 +68,9 @@ class Notification(UUIDPk, Timestamped, Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     occurrence_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the e-mail was held back by quiet hours: send at (or after) this instant.
+    email_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Calendar a "calendar_shared" notification is about.
+    calendar_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("calendars.id", ondelete="SET NULL"), nullable=True
+    )

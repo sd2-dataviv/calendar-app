@@ -1,9 +1,19 @@
 import uuid
+from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
-from app.models.enums import CalendarType
+from app.models.enums import CalendarType, ShareRole
 from app.schemas.common import HexColor, NonBlankStr, ORMModel
+
+AccessRole = Literal["owner", "edit", "view", "free_busy"]
+
+
+class CalendarOwner(BaseModel):
+    id: uuid.UUID
+    full_name: str
+    email: str
 
 
 class CalendarOut(ORMModel):
@@ -12,6 +22,27 @@ class CalendarOut(ORMModel):
     color: str
     type: CalendarType
     is_default: bool
+    # The viewer's access to this calendar; `owner` is null for the viewer's own calendars.
+    access_role: AccessRole = "owner"
+    owner: CalendarOwner | None = None
+    share_count: int = 0
+
+
+class ShareCreate(BaseModel):
+    email: EmailStr
+    role: ShareRole = ShareRole.view
+
+
+class ShareUpdate(BaseModel):
+    role: ShareRole
+
+
+class ShareOut(BaseModel):
+    id: uuid.UUID
+    calendar_id: uuid.UUID
+    role: ShareRole
+    user: CalendarOwner
+    created_at: datetime
 
 
 class CalendarCreate(BaseModel):

@@ -6,8 +6,8 @@ import { taskFormSchema, taskFormToPayload } from "@/components/tasks/task-form"
 import type { Calendar } from "@/types";
 
 const calendars: Calendar[] = [
-  { id: "personal-id", name: "Personal", color: "#10b981", type: "personal", is_default: true },
-  { id: "work-id", name: "Work", color: "#4f46e5", type: "professional", is_default: false },
+  { id: "personal-id", name: "Personal", color: "#10b981", type: "personal", is_default: true, access_role: "owner", owner: null, share_count: 0 },
+  { id: "work-id", name: "Work", color: "#4f46e5", type: "professional", is_default: false, access_role: "owner", owner: null, share_count: 0 },
 ];
 
 const base: EventFormValues = {

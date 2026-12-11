@@ -5,7 +5,7 @@ from enum import Enum
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from app.models.enums import AttendeeStatus, EventStatus
-from app.schemas.calendar import CalendarOut, CategoryOut
+from app.schemas.calendar import AccessRole, CalendarOut, CategoryOut
 from app.schemas.common import AwareDatetime, NonBlankStr, ORMModel, TimeZoneName
 
 MAX_REMINDER_MINUTES = 40320  # 4 weeks
@@ -127,6 +127,8 @@ class EventOut(ORMModel):
     recurring_event_id: uuid.UUID | None = None
     original_start_at: datetime | None = None
     ical_uid: str | None = None
+    # The viewer's access: owner | edit | view | free_busy (free/busy instances are anonymized).
+    access: AccessRole = "owner"
 
 
 class ImportResult(BaseModel):

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BarChart3,
   Bell,
   BriefcaseBusiness,
   CalendarDays,
@@ -13,6 +14,8 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
+  Users,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -26,7 +29,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { useCalendars, useDashboard } from "@/hooks/queries";
 import { useEventUi } from "@/hooks/use-event-ui";
+import { ownCalendars, ROLE_LABEL, sharedCalendars } from "@/lib/access";
 import { cn } from "@/lib/utils";
+import type { Calendar } from "@/types";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -35,6 +40,8 @@ const NAV = [
   { href: "/dashboard/calendar?type=personal", label: "Personal", icon: Heart },
   { href: "/dashboard/events", label: "Events", icon: CalendarRange },
   { href: "/dashboard/tasks", label: "My Tasks", icon: ListChecks },
+  { href: "/dashboard/assistant", label: "Assistant", icon: Sparkles },
+  { href: "/dashboard/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/dashboard/search", label: "Search", icon: Search },
   { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
@@ -81,44 +88,68 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+function CalendarItem({ c }: { c: Calendar }) {
+  const { hiddenCalendars, toggleCalendar } = useEventUi();
+  const hidden = hiddenCalendars.has(c.id);
+  return (
+    <li className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm">
+      <Checkbox
+        checked={!hidden}
+        onCheckedChange={() => toggleCalendar(c.id)}
+        aria-label={hidden ? `Show ${c.name} events` : `Hide ${c.name} events`}
+        title={hidden ? "Hidden — click to show" : "Click to hide"}
+        style={{ borderColor: c.color, backgroundColor: hidden ? undefined : c.color }}
+        className="text-white data-[state=checked]:text-white"
+      />
+      <span className={cn("min-w-0 flex-1", hidden && "text-muted-foreground line-through decoration-1")}>
+        <span className="block truncate">{c.name}</span>
+        {c.owner && (
+          <span className="block truncate text-[11px] text-muted-foreground">
+            {c.owner.full_name} · {ROLE_LABEL[c.access_role]}
+          </span>
+        )}
+      </span>
+      {hidden ? (
+        <EyeOff className="size-3.5 text-muted-foreground" aria-label="Hidden" />
+      ) : c.share_count > 0 ? (
+        <Users className="size-3.5 text-muted-foreground" aria-label={`Shared with ${c.share_count}`} />
+      ) : (
+        c.type === "professional" && !c.owner && <span className="text-[10px] text-muted-foreground">Work</span>
+      )}
+    </li>
+  );
+}
+
 function CalendarList() {
   const { data: calendars = [] } = useCalendars();
-  const { hiddenCalendars, toggleCalendar } = useEventUi();
   const [open, setOpen] = useState(false);
+  const shared = sharedCalendars(calendars);
 
   return (
-    <div className="grid gap-1">
-      <div className="flex items-center justify-between px-1">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">My calendars</h3>
-        <Button variant="ghost" size="icon-xs" aria-label="Add calendar" onClick={() => setOpen(true)}>
-          <Plus />
-        </Button>
+    <div className="grid gap-3">
+      <div className="grid gap-1">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">My calendars</h3>
+          <Button variant="ghost" size="icon-xs" aria-label="Add calendar" onClick={() => setOpen(true)}>
+            <Plus />
+          </Button>
+        </div>
+        <ul className="grid gap-0.5">
+          {ownCalendars(calendars).map((c) => (
+            <CalendarItem key={c.id} c={c} />
+          ))}
+        </ul>
       </div>
-      <ul className="grid gap-0.5">
-        {calendars.map((c) => {
-          const hidden = hiddenCalendars.has(c.id);
-          return (
-            <li key={c.id} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm">
-              <Checkbox
-                checked={!hidden}
-                onCheckedChange={() => toggleCalendar(c.id)}
-                aria-label={hidden ? `Show ${c.name} events` : `Hide ${c.name} events`}
-                title={hidden ? "Hidden — click to show" : "Click to hide"}
-                style={{ borderColor: c.color, backgroundColor: hidden ? undefined : c.color }}
-                className="text-white data-[state=checked]:text-white"
-              />
-              <span className={cn("flex-1 truncate", hidden && "text-muted-foreground line-through decoration-1")}>
-                {c.name}
-              </span>
-              {hidden ? (
-                <EyeOff className="size-3.5 text-muted-foreground" aria-label="Hidden" />
-              ) : (
-                c.type === "professional" && <span className="text-[10px] text-muted-foreground">Work</span>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {shared.length > 0 && (
+        <div className="grid gap-1">
+          <h3 className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Shared with me</h3>
+          <ul className="grid gap-0.5">
+            {shared.map((c) => (
+              <CalendarItem key={c.id} c={c} />
+            ))}
+          </ul>
+        </div>
+      )}
       <CalendarDialog open={open} onOpenChange={setOpen} />
     </div>
   );

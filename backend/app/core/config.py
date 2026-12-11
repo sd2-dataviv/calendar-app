@@ -44,6 +44,19 @@ class Settings(BaseSettings):
     # ICS import
     ics_max_bytes: int = 5 * 1024 * 1024
 
+    # Scheduling assistant: an Ollama server with a tool-calling model. Empty URL disables it.
+    ollama_url: str = ""
+    ollama_model: str = "gpt-oss:20b"
+    ollama_think: str = "low"  # reasoning effort for models that think: low | medium | high | "" (off)
+    ollama_keep_alive: str = "30m"
+    ollama_num_ctx: int = 16384
+    ollama_timeout_seconds: int = 180
+    assistant_max_steps: int = 6
+
+    @property
+    def assistant_enabled(self) -> bool:
+        return bool(self.ollama_url and self.ollama_model)
+
     @property
     def email_enabled(self) -> bool:
         return bool(self.smtp_host)

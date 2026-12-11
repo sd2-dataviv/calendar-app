@@ -21,7 +21,8 @@ def _apply(db: Session, user: User, task: Task, values: dict) -> None:
         task.completed_at = task.completed_at or datetime.now(UTC)
     else:
         task.completed_at = None
-    sync_task_reminder(db, task, due_changed=due_changed)
+    lead = user.preferences.task_reminder_minutes if user.preferences else 0
+    sync_task_reminder(db, task, due_changed=due_changed, lead_minutes=lead)
 
 
 def create_task(db: Session, user: User, data: TaskCreate) -> Task:

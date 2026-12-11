@@ -20,6 +20,13 @@ A full-stack calendar web app for personal and professional scheduling. It has i
 - iCalendar (.ics) import and export.
 - Advanced search with filters, and multi-select filters on the Events page.
 
+**Phase 3** adds:
+- Calendar sharing with other users, as free/busy only, view or edit.
+- "Find a time": free-slot suggestions that respect working hours and the free/busy of people who shared their calendar with you.
+- A scheduling assistant on a local LLM (Ollama). It reads your calendar and drafts events, moves and tasks; nothing changes until you confirm a card.
+- Analytics: time booked, meetings, focus time, task completion and breakdowns, each compared with the previous period.
+- Advanced notification preferences: e-mail and pop-up per alert type, quiet hours, task reminder lead time, a daily agenda and a weekly report.
+
 | Layer | Technology |
 | --- | --- |
 | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · shadcn/ui · FullCalendar 6 · TanStack Query · react-hook-form + zod · Luxon |
@@ -53,7 +60,8 @@ docker compose up --build
 ### Running the tests
 
 ```bash
-# Backend: API, authorization, recurrence, reminder, ICS, e-mail, search and timezone tests
+# Backend: API, authorization, sharing, recurrence, reminder, ICS, e-mail, search, analytics,
+# free-time, notification-preference, assistant (scripted fake model) and timezone tests
 # (separate calendar_test database)
 docker compose exec backend pytest
 
@@ -158,6 +166,45 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 - After the dispatcher commits a batch of notifications, it queues one `send_notification_email` task per notification. The task retries with backoff on SMTP errors.
 - Sending is idempotent through `notifications.emailed_at`.
 
+### Sharing and permissions
+- The owner shares a calendar with another registered user by e-mail (**Settings → Calendars → Share**). There are three roles:
+  - **free/busy**: events appear as anonymous "Busy" blocks; cancelled events are left out;
+  - **view**: all details;
+  - **edit**: create, change and delete events.
+- Shared calendars appear under **Shared with me** in the sidebar. The recipient can remove one from their list; the owner can change the role or revoke access at any time.
+- Every event read and write goes through one access check (`repositories/calendars.py`). A calendar or event you can't reach returns 404, and so does a change you lack the rights for.
+- Reminders and categories belong to the calendar's owner. Someone with edit rights can't use their own categories on it, and their edits keep the owner's reminders.
+- The dashboard and search include calendars shared with you to view or edit. Analytics and conflict checks count only your own calendars.
+
+### Scheduling assistant
+- `POST /assistant/chat` runs a tool-calling loop on an Ollama model (default `gpt-oss:20b` with `think: low`) and streams progress as NDJSON: steps, tool calls, draft text, proposals and the final answer.
+- Tools are scoped to the signed-in user and use the API's own access rules:
+  - `get_events`, `find_free_time`, `get_tasks`, `get_time_report` read your data;
+  - `propose_event`, `propose_reschedule`, `propose_task` return proposal cards.
+- The model can't write anything. The user applies a card through the normal API.
+- A turn takes roughly 15–60 s on a 20B model. Each turn makes at most `ASSISTANT_MAX_STEPS` tool rounds, then the model must answer.
+- Calendar text is passed to the model as data, and the system prompt tells it so. The assistant only drafts changes, so injected text in an event title can't change anything by itself.
+
+### Free time and analytics
+- `GET /availability` subtracts busy time (timed, non-cancelled events; all-day events don't block) from your working hours. It returns up to three spread-out slots a day, plus the free periods.
+  - Pass `with=` e-mails to include people who shared a calendar with you. People who haven't shared one are listed with the reason.
+- `GET /analytics?start=&end=` (at most 366 days) returns:
+  - totals, plus the same totals for the previous period of equal length;
+  - per-day, per-weekday and per-hour hours;
+  - hours per calendar and per category;
+  - how much of your working time is booked;
+  - task stats.
+- "Meetings" are events with attendees or in a category called "Meeting". "Focus time" counts free stretches of 2 hours or more inside working hours.
+
+### Notification preferences
+- Every notification is kept in-app.
+- Per alert type (event reminders, task due, sharing) you choose a browser pop-up and an e-mail. E-mail also needs the master **E-mail notifications** switch.
+- **Quiet hours** (in your time zone):
+  - the browser skips pop-ups;
+  - e-mails are held in `notifications.email_after`, and a beat task sends them when quiet hours end.
+  - The same sweep re-queues sends that didn't succeed within 10 minutes, and gives up after 2 days.
+- **Daily agenda** and **weekly report** (on the first day of your week) go out at your chosen local time. Each is sent at most once a day.
+
 ### iCalendar import and export
 - **Export** (one calendar or all) writes:
   - an RRULE, EXDATE and RECURRENCE-ID for each series and its overrides;
@@ -192,7 +239,7 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 | --- | --- | --- |
 | POST | `/auth/register` · `/auth/login` · `/auth/refresh` · `/auth/logout` | Authentication |
 | GET / PATCH | `/users/me` | Current user / update profile |
-| GET / PUT | `/users/me/preferences` | Time zone, week start, default view, time format, default reminder, theme |
+| GET / PUT | `/users/me/preferences` | Time zone, week start, default view, time format, default reminder, theme, working hours, notification channels, quiet hours, digests |
 | POST | `/users/me/password` | Change password |
 | GET / POST · PATCH / DELETE | `/calendars` · `/calendars/{id}` | Calendars (personal / professional). The default calendar can't be deleted. |
 | GET / POST · PATCH / DELETE | `/categories` · `/categories/{id}` | Event categories and colors |
@@ -206,7 +253,12 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 | POST · GET / PUT / PATCH / DELETE | `/tasks` · `/tasks/{id}` | Task CRUD |
 | GET · POST | `/notifications` · `/notifications/unread-count` · `/notifications/{id}/read` · `/notifications/read-all` | Notifications |
 | GET | `/search?q=&start=&end=&calendar_id=&category_id=&event_status=&task_status=&priority=&attendee=&types=&limit=&offset=` | Search events and tasks. Needs a term or a filter. With both `start` and `end`, recurring events are expanded into matching occurrences. |
-| GET | `/meta` | Server capabilities, e.g. `{"email_enabled": true}` |
+| GET · POST · PATCH / DELETE | `/calendars/{id}/shares` · `/calendars/{id}/shares/{share_id}` | Share a calendar by e-mail with a role (`free_busy`, `view`, `edit`); change or revoke (owner only) |
+| DELETE | `/calendars/{id}/membership` | Remove a calendar shared with you from your list |
+| GET | `/availability?start=&end=&duration_minutes=[&with=…][&working_hours_only=]` | Free-slot suggestions (max 31 days) |
+| GET | `/analytics?start=&end=` | Time and productivity report vs. the previous period |
+| POST | `/assistant/chat` | One assistant turn, streamed as NDJSON (`503` when no model is configured) |
+| GET | `/meta` | Server capabilities, e.g. `{"email_enabled": true, "assistant_enabled": true}` |
 | GET | `/dashboard/summary` | Today's and upcoming events, overdue and due-today tasks, unread count |
 | GET | `/health` | Liveness and database check |
 
@@ -233,6 +285,11 @@ All settings come from `.env`. See [.env.example](.env.example).
 | `SMTP_FROM` | `My Calendar <no-reply@…>` | Sender address |
 | `SMTP_STARTTLS` / `SMTP_SSL` | `false` / `false` | Use one of them with a real provider (port 587 / 465) |
 | `APP_URL` | `http://localhost:3000` | Base for links inside e-mails |
+| `OLLAMA_URL` | empty | Ollama server for the assistant, e.g. `http://localhost:11434`. Empty turns the assistant off. |
+| `OLLAMA_MODEL` | `gpt-oss:20b` | Any Ollama model that supports tool calling |
+| `OLLAMA_THINK` | `low` | Reasoning effort for thinking models (`low` / `medium` / `high`; empty = off). `low` is several times faster. |
+| `OLLAMA_KEEP_ALIVE` / `OLLAMA_NUM_CTX` / `OLLAMA_TIMEOUT_SECONDS` | `30m` / `16384` / `180` | Keep the model loaded between turns; context size; per-request timeout |
+| `ASSISTANT_MAX_STEPS` | `6` | Tool rounds per turn before the model must answer |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Inlined into the frontend at build time |
 
 ### Database migrations
@@ -269,9 +326,5 @@ Still to do:
 ## Roadmap
 
 - **Phase 2:** done (see the top of this file).
-- **Phase 3:**
-  - Scheduling assistant.
-  - Analytics.
-  - Calendar sharing and permissions.
-  - Offline support, PWA and sync.
-  - Advanced notification preferences.
+- **Phase 3:** done, except offline support, PWA and sync, which were deferred.
+- External Google Calendar and Outlook integrations stay out of scope.

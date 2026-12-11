@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.models import Event, Notification, Reminder, Task, UserPreferences
 from app.models.enums import EventStatus, NotificationType, TaskStatus, TimeFormat
 from app.services import recurrence as rec
+from app.services.notify import queue_email
 from app.services.time_utils import effective_start, utcnow
 
 log = logging.getLogger(__name__)
@@ -74,8 +75,8 @@ def sync_event_reminders(
         event.reminders.append(r)
 
 
-def sync_task_reminder(db: Session, task: Task, *, due_changed: bool) -> None:
-    """A task with a due date gets one reminder at its due time while not completed."""
+def sync_task_reminder(db: Session, task: Task, *, due_changed: bool, lead_minutes: int = 0) -> None:
+    """A task with a due date gets one reminder (at its due time, or `lead_minutes` before) while open."""
     now = utcnow()
     if task.status == TaskStatus.completed or task.due_at is None:
         task.reminders.clear()
@@ -84,9 +85,11 @@ def sync_task_reminder(db: Session, task: Task, *, due_changed: bool) -> None:
         task.reminders.clear()
         db.flush()
         if task.due_at > now:
+            remind_at = max(task.due_at - timedelta(minutes=lead_minutes), now)
             task.reminders.append(
                 Reminder(
-                    user_id=task.user_id, minutes_before=0, remind_at=task.due_at, occurrence_start_at=task.due_at
+                    user_id=task.user_id, minutes_before=lead_minutes, remind_at=remind_at,
+                    occurrence_start_at=task.due_at,
                 )
             )
 
@@ -177,14 +180,16 @@ def dispatch_due_reminders(
                 user_id=r.user_id,
                 type=NotificationType.task_due,
                 title=f"Task due: {task.title}",
-                body=f"Due {fmt_time(task.due_at, tz, tf)} · {task.priority.value} priority",
+                body=f"Due {_lead_text(r.minutes_before) if r.minutes_before else 'now'} · "
+                f"{fmt_time(task.due_at, tz, tf)} · {task.priority.value} priority",
                 task_id=task.id,
             )
             db.add(n)
             created.append(n)
     db.flush()
-    if email_queue is not None:
-        email_queue.extend(n.id for n in created if prefs.get(n.user_id) and prefs[n.user_id].email_notifications)
+    for n in created:
+        if queue_email(db, n, now, sending_now=email_queue is not None) and email_queue is not None:
+            email_queue.append(n.id)
     db.commit()
     if created:
         log.info("Dispatched %d reminder notification(s)", len(created))

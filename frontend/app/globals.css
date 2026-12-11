@@ -168,6 +168,11 @@
 .fc .fc-timegrid-event .fc-event-main { padding: 2px 4px; }
 .fc .fc-event.is-tentative { opacity: 0.75; border: 1px dashed currentColor !important; }
 .fc .fc-event.is-cancelled { opacity: 0.45; text-decoration: line-through; }
+/* Free/busy-only events from calendars shared with you: hatched, no details. */
+.fc .fc-event.is-busy {
+  background-image: repeating-linear-gradient(135deg, rgb(255 255 255 / 0.22) 0 6px, transparent 6px 12px);
+  font-style: italic;
+}
 .fc .fc-daygrid-dot-event:hover,
 .fc .fc-daygrid-event:hover { filter: brightness(0.95); }
 .fc .fc-multimonth { border: none; }
@@ -176,3 +181,13 @@
 .fc .fc-scrollgrid { border-radius: var(--radius); overflow: hidden; }
 .fc .fc-list { border-radius: var(--radius); }
 .fc a { color: inherit; }
+
+/* Chart series (validated categorical slots 1-2; dark steps chosen for the dark surface). */
+:root {
+  --series-1: #257de0;
+  --series-2: #f47230;
+}
+.dark {
+  --series-1: #338ced;
+  --series-2: #e76624;
+}

@@ -7,18 +7,30 @@ from sqlalchemy.orm import Session
 from app.core.errors import NotFoundError
 from app.models import Calendar, Event
 from app.models.enums import CalendarType, EventStatus
+from app.repositories.calendars import Access, accessible_ids, calendar_access
 
 
 def owned_events():
-    """Base select for events joined to their calendar, for ownership filtering."""
+    """Base select for events joined to their calendar, for access filtering."""
     return select(Event).join(Calendar, Event.calendar_id == Calendar.id)
 
 
-def get_event(db: Session, user_id: uuid.UUID, event_id: uuid.UUID) -> Event:
-    ev = db.scalar(owned_events().where(Event.id == event_id, Calendar.user_id == user_id))
-    if ev is None:
-        raise NotFoundError("Event not found")
+def get_event(
+    db: Session, user_id: uuid.UUID, event_id: uuid.UUID, min_access: Access = Access.owner
+) -> Event:
+    ev, _ = get_event_with_access(db, user_id, event_id, min_access)
     return ev
+
+
+def get_event_with_access(
+    db: Session, user_id: uuid.UUID, event_id: uuid.UUID, min_access: Access = Access.owner
+) -> tuple[Event, Access]:
+    """The event and the user's access to it; 404 below `min_access`."""
+    ev = db.get(Event, event_id)
+    access = calendar_access(db, user_id, ev.calendar) if ev is not None else 0
+    if ev is None or access < min_access:
+        raise NotFoundError("Event not found")
+    return ev, Access(access)
 
 
 def get_override(db: Session, master_id: uuid.UUID, original_start: datetime) -> Event | None:
@@ -45,8 +57,12 @@ def filtered(
     category_ids: list[uuid.UUID] | None,
     calendar_type: CalendarType | None,
     statuses: list[EventStatus] | None,
+    min_access: Access = Access.owner,
 ):
-    stmt = stmt.where(Calendar.user_id == user_id)
+    if min_access >= Access.owner:
+        stmt = stmt.where(Calendar.user_id == user_id)
+    else:
+        stmt = stmt.where(Event.calendar_id.in_(accessible_ids(user_id, min_access)))
     if calendar_ids:
         stmt = stmt.where(Event.calendar_id.in_(calendar_ids))
     if category_ids:
@@ -68,9 +84,12 @@ def range_candidates(
     category_ids: list[uuid.UUID] | None = None,
     calendar_type: CalendarType | None = None,
     statuses: list[EventStatus] | None = None,
+    min_access: Access = Access.owner,
 ) -> tuple[list[Event], list[Event], list[Event]]:
     """Rows that may produce occurrences in [start, end): (single events, series masters, overrides)."""
-    f = lambda stmt: filtered(stmt, user_id, calendar_ids, category_ids, calendar_type, statuses)  # noqa: E731
+    f = lambda stmt: filtered(  # noqa: E731
+        stmt, user_id, calendar_ids, category_ids, calendar_type, statuses, min_access
+    )
     singles = db.scalars(
         f(owned_events()).where(Event.rrule.is_(None), Event.recurring_event_id.is_(None), overlaps(start, end))
     ).unique()

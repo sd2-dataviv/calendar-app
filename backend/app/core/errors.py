@@ -40,6 +40,11 @@ class UnprocessableError(AppError):
     code = "validation_error"
 
 
+class UnavailableError(AppError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "unavailable"
+
+
 class RateLimitError(AppError):
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
     code = "rate_limited"

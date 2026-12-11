@@ -1,15 +1,16 @@
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
-from app.models import Event, EventAttendee, User
+from app.models import Calendar, Event, EventAttendee, Reminder, User
 from app.models.enums import CalendarType, EventStatus
 from app.repositories import calendars as cal_repo
 from app.repositories import events as event_repo
+from app.repositories.calendars import Access
 from app.schemas.event import EventCreate, EventOut, EventUpdate, OccurrenceScope
 from app.services import recurrence as rec
 from app.services.reminders import sync_event_reminders
@@ -47,21 +48,35 @@ def to_out(event: Event, *, master: Event | None = None, occurrence_start: datet
     return out.model_copy(update={"occurrence_id": str(event.id), "is_recurring": event.rrule is not None})
 
 
-def _event_out(db: Session, event: Event) -> EventOut:
+def decorate(out: EventOut, access: Access) -> EventOut:
+    """Tag an instance with the viewer's access; strip details a free/busy viewer may not see."""
+    update_: dict = {"access": access.name, "calendar": out.calendar.model_copy(update={"access_role": access.name})}
+    if access == Access.free_busy:
+        update_.update(
+            title="Busy", description=None, location=None, attendees=[], reminders=[], category=None,
+            category_id=None, rrule=None, ical_uid=None, status=EventStatus.confirmed,
+        )
+    elif access < Access.owner:
+        update_["reminders"] = []  # reminders belong to the calendar's owner
+    return out.model_copy(update=update_)
+
+
+def _event_out(db: Session, event: Event, access: Access = Access.owner) -> EventOut:
     master = db.get(Event, event.recurring_event_id) if event.recurring_event_id else None
-    return to_out(event, master=master)
+    return decorate(to_out(event, master=master), access)
 
 
 # ---------------------------------------------------------------------------
 # Field helpers
 # ---------------------------------------------------------------------------
-def _resolve_refs(db: Session, user: User, data: EventData):
+def _resolve_refs(db: Session, user: User, data: EventData) -> tuple[Calendar, object]:
+    """Target calendar (the user must be able to edit it) and category (the calendar owner's)."""
     calendar = (
-        cal_repo.get_calendar(db, user.id, data.calendar_id)
+        cal_repo.get_calendar(db, user.id, data.calendar_id, Access.edit)
         if data.calendar_id
         else cal_repo.get_default_calendar(db, user.id)
     )
-    category = cal_repo.get_category(db, user.id, data.category_id) if data.category_id else None
+    category = cal_repo.get_category(db, calendar.user_id, data.category_id) if data.category_id else None
     return calendar, category
 
 
@@ -71,7 +86,8 @@ def _times(data: EventData) -> tuple[datetime, datetime]:
     return data.start_at, data.end_at
 
 
-def _apply_fields(db: Session, user: User, event: Event, data: EventData) -> None:
+def _apply_fields(db: Session, user: User, event: Event, data: EventData) -> Calendar:
+    """Copy the payload onto `event`; returns the target calendar."""
     calendar, category = _resolve_refs(db, user, data)
     start, end = _times(data)
     event.calendar_id = calendar.id
@@ -89,6 +105,7 @@ def _apply_fields(db: Session, user: User, event: Event, data: EventData) -> Non
         event.attendees.append(
             EventAttendee(email=a.email.lower(), name=a.name, response_status=a.response_status)
         )
+    return calendar
 
 
 def _set_rrule(event: Event, raw: str | None) -> None:
@@ -111,10 +128,32 @@ def _default_reminders(user: User, data: EventData) -> list[int]:
     return [default] if default is not None and not data.all_day else []
 
 
-def _new_event(db: Session, user: User, data: EventData) -> Event:
+def _reminders_for(db: Session, user: User, owner_id: uuid.UUID, data: EventData, *, new: bool) -> list[int] | None:
+    """Reminders belong to the calendar's owner: someone else editing keeps the owner's set."""
+    if owner_id == user.id:
+        return _default_reminders(user, data) if new else data.reminders
+    if not new:
+        return None
+    owner = db.get(User, owner_id)
+    default = owner.preferences.default_reminder_minutes if owner and owner.preferences else None
+    return [default] if default is not None and not data.all_day else []
+
+
+def _new_event(db: Session, user: User, data: EventData) -> tuple[Event, Calendar]:
     event = Event(exdates=[])
-    _apply_fields(db, user, event, data)
-    return event
+    calendar = _apply_fields(db, user, event, data)
+    return event, calendar
+
+
+def _move_reminders(db: Session, event: Event, owner_id: uuid.UUID) -> None:
+    """The event changed hands (moved to someone else's calendar): its reminders follow."""
+    overrides = select(Event.id).where(Event.recurring_event_id == event.id)
+    db.execute(
+        update(Reminder)
+        .where(or_(Reminder.event_id == event.id, Reminder.event_id.in_(overrides)))
+        .values(user_id=owner_id)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -137,11 +176,17 @@ def expand_range(
     category_ids: list[uuid.UUID] | None = None,
     calendar_type: CalendarType | None = None,
     statuses: list[EventStatus] | None = None,
+    min_access: Access = Access.owner,
 ) -> list[EventOut]:
-    """All event instances intersecting [start, end), with recurring series expanded."""
+    """All event instances intersecting [start, end), with recurring series expanded.
+
+    `min_access` widens the search from the user's own calendars to calendars shared with
+    them at that level or above. Free/busy-only instances come back as anonymous "Busy" blocks.
+    """
     singles, masters, overrides = event_repo.range_candidates(
         db, user_id, start, end,
         calendar_ids=calendar_ids, category_ids=category_ids, calendar_type=calendar_type, statuses=statuses,
+        min_access=min_access,
     )
     masters_by_id = {m.id: m for m in masters}
     # Every override of a visible master suppresses that master's generated occurrence,
@@ -159,6 +204,15 @@ def expand_range(
         for m in db.scalars(select(Event).where(Event.id.in_(missing_masters))):
             masters_by_id[m.id] = m
     out.extend(to_out(o, master=masters_by_id.get(o.recurring_event_id)) for o in overrides)
+    if min_access < Access.owner:
+        access = cal_repo.access_map(db, user_id)
+        out = [
+            decorate(e, access[e.calendar_id])
+            for e in out
+            if not (access[e.calendar_id] == Access.free_busy and e.status == EventStatus.cancelled)
+        ]
+    else:
+        out = [decorate(e, Access.owner) for e in out]
     out.sort(key=lambda e: (e.start_at, e.end_at, e.title))
     return out
 
@@ -178,11 +232,13 @@ def list_events(
     return expand_range(
         db, user.id, start, end,
         calendar_ids=calendar_ids, category_ids=category_ids, calendar_type=calendar_type, statuses=statuses,
+        min_access=Access.free_busy,
     )
 
 
 def get_event(db: Session, user: User, event_id: uuid.UUID) -> EventOut:
-    return _event_out(db, event_repo.get_event(db, user.id, event_id))
+    event, access = event_repo.get_event_with_access(db, user.id, event_id, Access.free_busy)
+    return _event_out(db, event, access)
 
 
 def find_conflicts(
@@ -210,21 +266,25 @@ def find_conflicts(
 # Mutations: whole events / series
 # ---------------------------------------------------------------------------
 def create_event(db: Session, user: User, data: EventCreate) -> EventOut:
-    event = _new_event(db, user, data)
+    event, calendar = _new_event(db, user, data)
     _set_rrule(event, data.rrule)
     db.add(event)
     db.flush()
-    sync_event_reminders(db, event, user.id, _default_reminders(user, data), start_changed=True)
+    minutes = _reminders_for(db, user, calendar.user_id, data, new=True)
+    sync_event_reminders(db, event, calendar.user_id, minutes, start_changed=True)
     db.commit()
     db.refresh(event)
-    return to_out(event)
+    return decorate(to_out(event), Access.owner if calendar.user_id == user.id else Access.edit)
 
 
 def update_event(db: Session, user: User, event_id: uuid.UUID, data: EventUpdate) -> EventOut:
     """PUT on a row: a single event, a whole series ("all events"), or one edited occurrence."""
-    event = event_repo.get_event(db, user.id, event_id)
+    event = event_repo.get_event(db, user.id, event_id, Access.edit)
+    old_owner = event.calendar.user_id
     old = (event.start_at, event.end_at, event.all_day, event.timezone, event.rrule)
-    _apply_fields(db, user, event, data)
+    calendar = _apply_fields(db, user, event, data)
+    if calendar.user_id != old_owner:
+        _move_reminders(db, event, calendar.user_id)
 
     if event.recurring_event_id is not None:
         if data.rrule:
@@ -243,14 +303,15 @@ def update_event(db: Session, user: User, event_id: uuid.UUID, data: EventUpdate
 
     start_changed = (event.start_at, event.all_day, event.timezone, event.rrule) != (old[0], old[2], old[3], old[4])
     db.flush()
-    sync_event_reminders(db, event, user.id, data.reminders, start_changed=start_changed)
+    minutes = _reminders_for(db, user, calendar.user_id, data, new=False)
+    sync_event_reminders(db, event, calendar.user_id, minutes, start_changed=start_changed)
     db.commit()
     db.refresh(event)
-    return _event_out(db, event)
+    return _event_out(db, event, Access.owner if calendar.user_id == user.id else Access.edit)
 
 
 def delete_event(db: Session, user: User, event_id: uuid.UUID) -> None:
-    event = event_repo.get_event(db, user.id, event_id)
+    event = event_repo.get_event(db, user.id, event_id, Access.edit)
     if event.recurring_event_id is not None:
         # Deleting an edited occurrence removes that occurrence from the series too.
         master = db.get(Event, event.recurring_event_id)
@@ -258,7 +319,7 @@ def delete_event(db: Session, user: User, event_id: uuid.UUID) -> None:
             master.exdates = [*master.exdates, event.original_start_at]
             db.delete(event)
             db.flush()
-            _after_series_shrunk(db, user, master)
+            _after_series_shrunk(db, master)
             db.commit()
             return
     db.delete(event)  # overrides of a master are removed by ON DELETE CASCADE
@@ -269,7 +330,7 @@ def delete_event(db: Session, user: User, event_id: uuid.UUID) -> None:
 # Mutations: single occurrences of a series
 # ---------------------------------------------------------------------------
 def _load_occurrence(db: Session, user: User, series_id: uuid.UUID, key: str) -> tuple[Event, datetime, Event | None]:
-    master = event_repo.get_event(db, user.id, series_id)
+    master = event_repo.get_event(db, user.id, series_id, Access.edit)
     if master.rrule is None:
         raise AppError("This event is not a recurring series", code="not_recurring")
     original = rec.parse_occurrence_key(key)
@@ -279,14 +340,14 @@ def _load_occurrence(db: Session, user: User, series_id: uuid.UUID, key: str) ->
     return master, original, override
 
 
-def _after_series_shrunk(db: Session, user: User, master: Event) -> None:
+def _after_series_shrunk(db: Session, master: Event) -> None:
     """Drop a series with no remaining occurrences; otherwise refresh its bounds and reminders."""
     has_override = db.scalar(select(Event.id).where(Event.recurring_event_id == master.id).limit(1))
     if rec.first_start(master) is None and not has_override:
         db.delete(master)
         return
     master.recurrence_until = rec.series_until(master)
-    sync_event_reminders(db, master, user.id, None, start_changed=True)
+    sync_event_reminders(db, master, master.calendar.user_id, None, start_changed=True)
 
 
 def _truncate_series(db: Session, master: Event, before: datetime) -> None:
@@ -301,21 +362,25 @@ def update_occurrence(
     db: Session, user: User, series_id: uuid.UUID, key: str, data: EventUpdate, scope: OccurrenceScope
 ) -> EventOut:
     master, original, override = _load_occurrence(db, user, series_id, key)
+    owner_id = master.calendar.user_id
+    # Only the owner sets reminders; anyone else editing keeps the series' set.
+    own_reminders = data.reminders if owner_id == user.id else None
+    series_reminders = [r.minutes_before for r in master.reminders]
 
     if scope == OccurrenceScope.this:
         old_start = override.start_at if override is not None else None
         if override is None:
             override = Event(recurring_event_id=master.id, original_start_at=original, exdates=[])
-        _apply_fields(db, user, override, data)  # (queries: add to the session only once filled in)
+        calendar = _apply_fields(db, user, override, data)  # (queries: add to the session only once filled in)
         db.add(override)
         db.flush()
-        reminders = data.reminders if data.reminders is not None else [r.minutes_before for r in master.reminders]
-        sync_event_reminders(db, override, user.id, reminders, start_changed=old_start != override.start_at)
+        reminders = own_reminders if own_reminders is not None else series_reminders
+        sync_event_reminders(db, override, calendar.user_id, reminders, start_changed=old_start != override.start_at)
         # The master's own rolling reminders must now skip this occurrence.
-        sync_event_reminders(db, master, user.id, None, start_changed=True)
+        sync_event_reminders(db, master, owner_id, None, start_changed=True)
         db.commit()
         db.refresh(override)
-        return to_out(override, master=master)
+        return decorate(to_out(override, master=master), Access.owner if calendar.user_id == user.id else Access.edit)
 
     # scope == following
     first = rec.first_start(master)
@@ -331,16 +396,16 @@ def update_occurrence(
     if new_rule and old_count and rec.normalize_rrule(new_rule, data.timezone, data.all_day) == old_rule:
         remaining = max(1, int(old_count) - before)
         new_rule = rec.with_parts(old_rule, COUNT=str(remaining))
-    new_series = _new_event(db, user, data)
+    new_series, calendar = _new_event(db, user, data)
     _set_rrule(new_series, new_rule)
     db.add(new_series)
     db.flush()
-    reminders = data.reminders if data.reminders is not None else [r.minutes_before for r in master.reminders]
-    sync_event_reminders(db, new_series, user.id, reminders, start_changed=True)
-    _after_series_shrunk(db, user, master)
+    reminders = own_reminders if own_reminders is not None else series_reminders
+    sync_event_reminders(db, new_series, calendar.user_id, reminders, start_changed=True)
+    _after_series_shrunk(db, master)
     db.commit()
     db.refresh(new_series)
-    return to_out(new_series)
+    return decorate(to_out(new_series), Access.owner if calendar.user_id == user.id else Access.edit)
 
 
 def delete_occurrence(db: Session, user: User, series_id: uuid.UUID, key: str, scope: OccurrenceScope) -> None:
@@ -357,5 +422,5 @@ def delete_occurrence(db: Session, user: User, series_id: uuid.UUID, key: str, s
             return
         _truncate_series(db, master, original)
     db.flush()
-    _after_series_shrunk(db, user, master)
+    _after_series_shrunk(db, master)
     db.commit()
