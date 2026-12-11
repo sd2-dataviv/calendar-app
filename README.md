@@ -301,6 +301,40 @@ docker compose exec backend alembic upgrade head
 
 ---
 
+## Deploying to WorkflowHub
+
+`deploy/workflowhub/` packages the app as a WorkflowHub application:
+
+| File | Purpose |
+| --- | --- |
+| `node.yaml` | Name, permanent key `my-calendar`, website port 80, and the shared API (`base_path: /api/v1`) |
+| `docker-compose.yml` | `frontend` (nginx, the only published port) → `nextjs` + `backend`; `worker`, `beat`, `db`, `redis` |
+| `gateway/` | nginx: the website and `/api/…` on one address; NDJSON streaming for the assistant |
+| `env.template` | Runtime settings; becomes the zip's `.env` |
+| `build_zip.py` | Builds `deploy/workflowhub/build/my-calendar-workflowhub.zip` |
+
+```bash
+python deploy/workflowhub/build_zip.py
+```
+
+The first run writes `deploy/workflowhub/.env` with a random database password and JWT secret.
+Later runs reuse it, so re-uploads keep the same secrets. The file is git-ignored. The zip
+contains this `.env`, so treat the zip as a secret.
+
+**Platform sign-in (SSO).** `GET /api/auth/platform-config` reports `{"sso_enabled": true}`, so
+WorkflowHub puts its gate in front of the app. On page load the frontend takes the platform token
+from the gate (`window.__wfhSso`, `#sso_token=`). It sends the token to
+`POST /api/auth/platform-session`. The backend checks the token with `WFH_AUTH_SERVICE_URL`, creates
+the user by e-mail if needed, and returns the same session as a password login. Every failure path
+fails closed. Signing out of the app is remembered for that platform login.
+
+**Shared API.** After uploading, open the app → Sharing → Agent access (MCP) → Expose to agents.
+Calls from agents and other apps carry `X-Wfh-User`, a JWT signed with `WFH_APP_API_SECRET`.
+Scripts send `X-Auth-Token: <platform token>`. Both act as that user, and only that user's
+calendars are visible.
+
+---
+
 ## Production notes (Milestone 7, not yet done)
 
 Both Dockerfiles have a `prod` target:

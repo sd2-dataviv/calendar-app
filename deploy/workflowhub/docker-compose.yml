@@ -1,0 +1,92 @@
+# My Calendar on WorkflowHub.
+#
+# The browser only talks to `frontend` (nginx, container port 80): it serves the Next.js site and
+# forwards /api/... to the FastAPI backend, so the website and its API share one HTTPS address.
+# Nothing else publishes a port. Secrets come from .env (env_file); WorkflowHub adds its own
+# WFH_* variables (sign-in service, app API secret) to every service except the databases.
+
+services:
+  frontend:
+    build: ./gateway
+    ports: ["80"]
+    depends_on:
+      - nextjs
+      - backend
+    restart: unless-stopped
+
+  nextjs:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      # nginx is in front: trust X-Forwarded-* so per-client limits see the real address.
+      FORWARDED_ALLOW_IPS: "*"
+    # Runs the database migrations, then serves the API on 0.0.0.0:8000.
+    command: ["sh", "-c", "alembic upgrade head && exec gunicorn app.main:app -k uvicorn.workers.UvicornWorker -w 2 -b 0.0.0.0:8000 --timeout 300 --access-logfile -"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # Reminders, e-mail, daily agenda / weekly report.
+  worker:
+    build: ./backend
+    env_file: .env
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    build: ./backend
+    env_file: .env
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    env_file: .env
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  pgdata:

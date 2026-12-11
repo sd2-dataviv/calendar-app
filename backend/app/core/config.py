@@ -53,6 +53,18 @@ class Settings(BaseSettings):
     ollama_timeout_seconds: int = 180
     assistant_max_steps: int = 6
 
+    # WorkflowHub platform integration. WorkflowHub injects these into every service at start;
+    # the defaults only matter when the app runs outside the platform.
+    wfh_auth_service_url: str = "http://192.168.0.84:5001/api"
+    wfh_auth_mode: str = "platform"  # "none" turns platform sign-in off
+    wfh_app_api_secret: str = ""  # verifies X-Wfh-User on calls from agents / other apps
+    wfh_app_api_audience: str = ""
+    wfh_token_cache_seconds: int = 60
+
+    @property
+    def platform_sso_enabled(self) -> bool:
+        return self.wfh_auth_mode.strip().lower() != "none"
+
     @property
     def assistant_enabled(self) -> bool:
         return bool(self.ollama_url and self.ollama_model)

@@ -1,0 +1,184 @@
+name: My Calendar
+key: my-calendar          # permanent id: never change it (re-uploading the same key adds a version)
+description: Personal and work calendar with events, tasks, reminders, sharing, free-time finder and time analytics.
+entrypoint:
+  type: http
+  port: 80                # the nginx `frontend` service: website + /api
+
+# Shared API (Sharing -> Agent access (MCP) -> Expose to agents).
+# Every call runs as the person asking and only sees that person's calendars.
+# Date-times are ISO 8601 with an offset, e.g. 2026-12-14T09:00:00+05:30.
+api:
+  base_path: /api/v1
+  endpoints:
+    # ---- Overview ----
+    - key: dashboard_summary
+      method: GET
+      path: /dashboard/summary
+      description: Today's events, the next 7 days, overdue and due-today tasks, and the unread notification count.
+
+    - key: search
+      method: GET
+      path: /search
+      description: Search the caller's events and tasks by text in title, description or location.
+      params:
+        - {name: q, type: text, required: true}
+        - {name: start, type: text, required: false}
+        - {name: end, type: text, required: false}
+        - {name: limit, type: number, required: false}
+
+    # ---- Calendars ----
+    - key: list_calendars
+      method: GET
+      path: /calendars
+      description: The caller's calendars (personal / professional) and calendars shared with them, with access level.
+
+    - key: list_categories
+      method: GET
+      path: /categories
+      description: The caller's event categories (id, name, color).
+
+    # ---- Events ----
+    - key: list_events
+      method: GET
+      path: /events
+      description: Events between start and end (end exclusive, at most 400 days); recurring events are expanded.
+      params:
+        - {name: start, type: text, required: true}
+        - {name: end, type: text, required: true}
+        - {name: type, type: text, required: false}        # personal | professional
+
+    - key: get_event
+      method: GET
+      path: /events/{event_id}
+      description: One event with its attendees and reminders.
+
+    - key: create_event
+      method: POST
+      path: /events
+      description: Create an event. Goes to the caller's default calendar unless calendar_id is given.
+      params:
+        - {name: title, type: text, required: true}
+        - {name: start_at, type: text, required: true}
+        - {name: end_at, type: text, required: true}
+        - {name: all_day, type: boolean, required: false}
+        - {name: timezone, type: text, required: false}    # IANA name, e.g. Asia/Kolkata
+        - {name: description, type: text, required: false}
+        - {name: location, type: text, required: false}
+        - {name: calendar_id, type: text, required: false}
+        - {name: category_id, type: text, required: false}
+        - {name: status, type: text, required: false}      # confirmed | tentative | cancelled
+        - {name: reminders, type: list, required: false}   # minutes before, e.g. [10, 60]
+        - {name: attendees, type: json, required: false}   # [{"email": "...", "name": "..."}]
+        - {name: rrule, type: text, required: false}       # RFC 5545, e.g. FREQ=WEEKLY;BYDAY=MO
+
+    - key: update_event
+      method: PUT
+      path: /events/{event_id}
+      description: Replace an event (send every field; title, start_at and end_at are required).
+      params:
+        - {name: title, type: text, required: true}
+        - {name: start_at, type: text, required: true}
+        - {name: end_at, type: text, required: true}
+        - {name: all_day, type: boolean, required: false}
+        - {name: timezone, type: text, required: false}
+        - {name: description, type: text, required: false}
+        - {name: location, type: text, required: false}
+        - {name: calendar_id, type: text, required: false}
+        - {name: category_id, type: text, required: false}
+        - {name: status, type: text, required: false}
+        - {name: reminders, type: list, required: false}
+        - {name: attendees, type: json, required: false}
+        - {name: rrule, type: text, required: false}
+
+    - key: delete_event
+      method: DELETE
+      path: /events/{event_id}
+      description: Delete an event (the whole series for a recurring event).
+
+    - key: find_conflicts
+      method: GET
+      path: /events/conflicts
+      description: Timed events that overlap the period from start to end.
+      params:
+        - {name: start, type: text, required: true}
+        - {name: end, type: text, required: true}
+
+    # ---- Scheduling & analytics ----
+    - key: find_free_time
+      method: GET
+      path: /availability
+      description: Free slots of the given length between start and end (at most 31 days), within working hours by default.
+      params:
+        - {name: start, type: text, required: true}
+        - {name: end, type: text, required: true}
+        - {name: duration_minutes, type: number, required: false}
+        - {name: working_hours_only, type: boolean, required: false}
+        - {name: limit, type: number, required: false}
+
+    - key: time_report
+      method: GET
+      path: /analytics
+      description: Time and productivity report for the period (booked hours, meetings, focus time, tasks) versus the previous period.
+      params:
+        - {name: start, type: text, required: true}
+        - {name: end, type: text, required: true}
+
+    # ---- Tasks ----
+    - key: list_tasks
+      method: GET
+      path: /tasks
+      description: The caller's tasks, filtered by status, priority or due date.
+      params:
+        - {name: status, type: text, required: false}      # pending | in_progress | completed
+        - {name: priority, type: text, required: false}    # low | medium | high
+        - {name: due_before, type: text, required: false}
+        - {name: due_after, type: text, required: false}
+        - {name: limit, type: number, required: false}
+        - {name: offset, type: number, required: false}
+
+    - key: get_task
+      method: GET
+      path: /tasks/{task_id}
+      description: One task.
+
+    - key: create_task
+      method: POST
+      path: /tasks
+      description: Create a task.
+      params:
+        - {name: title, type: text, required: true}
+        - {name: description, type: text, required: false}
+        - {name: due_at, type: text, required: false}
+        - {name: priority, type: text, required: false}    # low | medium | high
+        - {name: status, type: text, required: false}
+
+    - key: update_task
+      method: PATCH
+      path: /tasks/{task_id}
+      description: Change some fields of a task, e.g. mark it completed with status=completed.
+      params:
+        - {name: title, type: text, required: false}
+        - {name: description, type: text, required: false}
+        - {name: due_at, type: text, required: false}
+        - {name: priority, type: text, required: false}
+        - {name: status, type: text, required: false}
+
+    - key: delete_task
+      method: DELETE
+      path: /tasks/{task_id}
+      description: Delete a task.
+
+    # ---- Notifications & profile ----
+    - key: list_notifications
+      method: GET
+      path: /notifications
+      description: The caller's reminders and alerts, newest first.
+      params:
+        - {name: unread, type: boolean, required: false}
+        - {name: limit, type: number, required: false}
+
+    - key: get_profile
+      method: GET
+      path: /users/me
+      description: The caller's profile and preferences (timezone, working hours, week start).

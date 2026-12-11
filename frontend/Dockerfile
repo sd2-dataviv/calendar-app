@@ -15,7 +15,9 @@ CMD ["npm", "run", "dev", "--", "--hostname", "0.0.0.0", "--port", "3000"]
 
 # ---- production build ----
 FROM deps AS build
-ARG NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+# Relative: the site and the API share one address behind a reverse proxy (see deploy/workflowhub).
+# Local docker-compose uses the dev target and NEXT_PUBLIC_API_URL from .env instead.
+ARG NEXT_PUBLIC_API_URL=/api/v1
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 COPY . .
 RUN npm run build

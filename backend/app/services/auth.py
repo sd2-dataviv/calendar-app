@@ -1,3 +1,4 @@
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -6,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.errors import AuthError, ConflictError
+from app.core.errors import AuthError, ConflictError, ForbiddenError
 from app.core.security import (
     create_access_token,
     hash_password,
@@ -17,6 +18,7 @@ from app.core.security import (
 )
 from app.models import RefreshToken, User, UserPreferences
 from app.schemas.auth import LoginIn, RegisterIn
+from app.services.platform import PlatformIdentity
 from app.services.seed import seed_user_defaults
 
 # A just-rotated token presented again within this window is treated as a race, not theft.
@@ -60,6 +62,48 @@ def register(db: Session, data: RegisterIn) -> IssuedTokens:
     tokens = _issue_tokens(db, user)
     db.commit()
     db.refresh(user)
+    return tokens
+
+
+def platform_user(db: Session, ident: PlatformIdentity, timezone: str | None = None) -> User:
+    """The My Calendar user for a verified platform identity, created on first sight.
+
+    A provisioned account gets a random password nobody knows: it is reached through the platform
+    (or after the user sets a password), never guessed into. Disabled accounts are refused.
+    """
+    email = ident.email
+    if not email or "@" not in email or len(email) > 320:
+        # The e-mail is the only join key between a platform account and a user row.
+        raise ConflictError("Platform account has no usable email address", code="platform_no_email")
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        name = (ident.name or email.split("@")[0])[:120]
+        user = User(email=email, password_hash=hash_password(secrets.token_urlsafe(32)), full_name=name)
+        user.preferences = UserPreferences(timezone=timezone or "UTC")
+        db.add(user)
+        try:
+            db.flush()
+        except IntegrityError:
+            # Two first requests raced; the other one created the row.
+            db.rollback()
+            user = db.scalar(select(User).where(User.email == email))
+            if user is None:
+                raise
+        else:
+            seed_user_defaults(db, user)
+            db.commit()
+            db.refresh(user)
+    if not user.is_active:
+        # A disabled account outranks a valid platform login.
+        raise ForbiddenError("Account is disabled", code="account_disabled")
+    return user
+
+
+def platform_session(db: Session, ident: PlatformIdentity, timezone: str | None = None) -> IssuedTokens:
+    """The password-less twin of login(): the same tokens, for a verified platform identity."""
+    user = platform_user(db, ident, timezone)
+    tokens = _issue_tokens(db, user)
+    db.commit()
     return tokens
 
 

@@ -1,6 +1,8 @@
+import { API_URL } from "@/lib/api-url";
+import { exchangePlatformToken, isNewPlatformLogin, usablePlatformToken } from "@/lib/platform-sso";
 import type { TokenResponse } from "@/types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1").replace(/\/$/, "");
+export { API_URL };
 
 export class ApiError extends Error {
   constructor(
@@ -55,7 +57,8 @@ export interface RequestOptions {
 }
 
 export function buildUrl(path: string, query?: Query) {
-  const url = new URL(API_URL + path);
+  // A relative API_URL ("/api/v1") resolves against the page's own origin.
+  const url = new URL(API_URL + path, typeof window === "undefined" ? "http://localhost" : window.location.origin);
   if (query) {
     for (const [k, v] of Object.entries(query)) {
       if (v === undefined || v === null || v === "") continue;
@@ -83,21 +86,25 @@ async function rawRefresh(): Promise<TokenResponse | null> {
   return (await res.json()) as TokenResponse;
 }
 
+/** The refresh cookie, retried once: another tab may have just rotated it. */
+async function cookieRefresh(): Promise<TokenResponse | null> {
+  let data = await rawRefresh();
+  if (!data) {
+    await new Promise((r) => setTimeout(r, 400));
+    data = await rawRefresh();
+  }
+  return data;
+}
+
 /**
- * Exchange the httpOnly refresh cookie for a new access token.
- * Single-flight: concurrent callers share one request (refresh tokens are rotated,
- * so sending the same cookie twice would trip reuse detection).
+ * Session operations are single-flight: concurrent callers share one request (refresh tokens
+ * are rotated, so sending the same cookie twice would trip reuse detection).
  */
-export function refreshSession(): Promise<TokenResponse | null> {
+function exclusive(run: () => Promise<TokenResponse | null>): Promise<TokenResponse | null> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
-        let data = await rawRefresh();
-        if (!data) {
-          // Another tab may have just rotated the cookie; retry once with the new one.
-          await new Promise((r) => setTimeout(r, 400));
-          data = await rawRefresh();
-        }
+        const data = await run();
         setAccessToken(data?.access_token ?? null);
         return data;
       } catch {
@@ -108,6 +115,37 @@ export function refreshSession(): Promise<TokenResponse | null> {
     })();
   }
   return refreshInFlight;
+}
+
+/**
+ * Exchange the httpOnly refresh cookie for a new access token. When that fails and the app was
+ * opened through WorkflowHub, sign in again with the current platform login.
+ */
+export function refreshSession(): Promise<TokenResponse | null> {
+  return exclusive(async () => {
+    const data = await cookieRefresh();
+    if (data) return data;
+    const token = await usablePlatformToken();
+    return token ? exchangePlatformToken(token) : null;
+  });
+}
+
+/**
+ * First session of a page load. Follows the platform: a platform login we have not seen yet
+ * (first visit, or someone else signed in to WorkflowHub) wins over the stored cookie session.
+ */
+export function startSession(): Promise<TokenResponse | null> {
+  return exclusive(async () => {
+    const token = await usablePlatformToken();
+    if (token && isNewPlatformLogin(token)) {
+      const data = await exchangePlatformToken(token);
+      if (data) return data;
+      return cookieRefresh();
+    }
+    const data = await cookieRefresh();
+    if (data || !token) return data;
+    return exchangePlatformToken(token);
+  });
 }
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {

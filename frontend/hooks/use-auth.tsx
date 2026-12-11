@@ -4,8 +4,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { refreshSession, setAccessToken, setSessionExpiredHandler } from "@/lib/api";
+import { setAccessToken, setSessionExpiredHandler, startSession } from "@/lib/api";
 import { browserTimeZone } from "@/lib/datetime";
+import { forgetSignOut, rememberSignOut } from "@/lib/platform-sso";
 import { authService } from "@/services";
 import type { Preferences, TokenResponse, User } from "@/types";
 
@@ -70,7 +71,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    refreshSession().then((data) => active && applySession(data));
+    // Restores the cookie session, or signs in through WorkflowHub when opened from the platform.
+    startSession().then((data) => active && applySession(data));
     setSessionExpiredHandler(() => {
       setAccessToken(null);
       setUserState(null);
@@ -84,18 +86,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [applySession, queryClient]);
 
   const login = useCallback(
-    async (email: string, password: string) => applySession(await authService.login(email, password)),
+    async (email: string, password: string) => {
+      applySession(await authService.login(email, password));
+      forgetSignOut();
+    },
     [applySession],
   );
 
   const register = useCallback(
-    async (full_name: string, email: string, password: string) =>
-      applySession(await authService.register({ full_name, email, password, timezone: browserTimeZone() })),
+    async (full_name: string, email: string, password: string) => {
+      applySession(await authService.register({ full_name, email, password, timezone: browserTimeZone() }));
+      forgetSignOut();
+    },
     [applySession],
   );
 
   const logout = useCallback(async () => {
     try {
+      // Opened through WorkflowHub: don't sign straight back in with the same platform login.
+      await rememberSignOut();
       await authService.logout();
     } finally {
       applySession(null);
