@@ -5,6 +5,14 @@ entrypoint:
   type: http
   port: 80                # the nginx `frontend` service: website + /api
 
+# Apps this one calls. WorkflowHub injects MEET_MIND_AI_API_URL (an internal address) and
+# WFH_APP_KEY. Saving an event with a video meeting calls create_meeting as the signed-in person,
+# who becomes the meeting's host. Meet Mind must have Agent access (MCP) switched on.
+uses:
+  - app: meet-mind-ai
+    as: MEET_MIND_AI
+    endpoints: [create_meeting, get_meeting, end_meeting]
+
 # Shared API (Sharing -> Agent access (MCP) -> Expose to agents).
 # Every call runs as the person asking and only sees that person's calendars.
 # Date-times are ISO 8601 with an offset, e.g. 2026-12-14T09:00:00+05:30.
@@ -51,12 +59,12 @@ api:
     - key: get_event
       method: GET
       path: /events/{event_id}
-      description: One event with its attendees and reminders.
+      description: One event with its attendees and their replies, its reminders and its meeting link.
 
     - key: create_event
       method: POST
       path: /events
-      description: Create an event. Goes to the caller's default calendar unless calendar_id is given.
+      description: Create an event. Goes to the caller's default calendar unless calendar_id is given. Attendees are invited.
       params:
         - {name: title, type: text, required: true}
         - {name: start_at, type: text, required: true}
@@ -71,6 +79,7 @@ api:
         - {name: reminders, type: list, required: false}   # minutes before, e.g. [10, 60]
         - {name: attendees, type: json, required: false}   # [{"email": "...", "name": "..."}]
         - {name: rrule, type: text, required: false}       # RFC 5545, e.g. FREQ=WEEKLY;BYDAY=MO
+        - {name: video_meeting, type: boolean, required: false}   # true = also create a Meet Mind meeting
 
     - key: update_event
       method: PUT
@@ -90,6 +99,21 @@ api:
         - {name: reminders, type: list, required: false}
         - {name: attendees, type: json, required: false}
         - {name: rrule, type: text, required: false}
+        - {name: video_meeting, type: boolean, required: false}   # leave out to keep it as it is
+
+    - key: create_meeting_link
+      method: POST
+      path: /events/{event_id}/meeting
+      description: Make sure an event has a working Meet Mind meeting, and return the event with its join link.
+      params:
+        - {name: occurrence, type: text, required: false}  # a date of a series: original start in UTC, 20270104T093000Z
+
+    - key: respond_to_invitation
+      method: PUT
+      path: /events/{event_id}/response
+      description: Answer an invitation the caller received.
+      params:
+        - {name: status, type: text, required: true}       # accepted | tentative | declined
 
     - key: delete_event
       method: DELETE

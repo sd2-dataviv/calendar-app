@@ -27,7 +27,10 @@ SUBJECT_PREFIX = {NotificationType.event_reminder: "Reminder: "}
 log = logging.getLogger(__name__)
 
 
-def send_email(to: str, subject: str, text: str, html_body: str | None = None) -> None:
+def send_email(
+    to: str, subject: str, text: str, html_body: str | None = None, *, reply_to: str | None = None,
+    invite_ics: str | None = None,
+) -> None:
     """Send one message. Raises OSError (smtplib errors included) on failure, for retrying."""
     if not settings.email_enabled:
         raise RuntimeError("E-mail is not configured (SMTP_HOST is empty)")
@@ -39,6 +42,10 @@ def send_email(to: str, subject: str, text: str, html_body: str | None = None) -
     msg.set_content(text)
     if html_body:
         msg.add_alternative(html_body, subtype="html")
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    if invite_ics:
+        msg.add_attachment(invite_ics.encode(), maintype="text", subtype="calendar", filename="invitation.ics")
 
     timeout = settings.smtp_timeout_seconds
     if settings.smtp_ssl:

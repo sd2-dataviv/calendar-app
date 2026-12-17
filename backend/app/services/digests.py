@@ -32,7 +32,7 @@ def agenda_text(db: Session, user: User, day) -> tuple[str, str]:
     zone = ZoneInfo(tz)
     start, end = local_day_bounds(day, tz)
     events = [
-        e for e in expand_range(db, user.id, start - timedelta(days=1), end + timedelta(days=1), min_access=Access.view)
+        e for e in expand_range(db, user.id, start - timedelta(days=1), end + timedelta(days=1), min_access=Access.invited)
         if e.status != EventStatus.cancelled and event_occurs_on(e, day, tz)
     ]
     lines = []

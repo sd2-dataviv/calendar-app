@@ -3,6 +3,7 @@ import type {
   Analytics,
   AssistantEvent,
   AppNotification,
+  AttendeeStatus,
   Availability,
   Calendar,
   CalendarShare,
@@ -98,6 +99,13 @@ export const eventService = {
     api<CalendarEvent>(`/events/${seriesId}/occurrences/${key}`, { method: "PUT", body: data, query: { scope } }),
   removeOccurrence: (seriesId: string, key: string, scope: OccurrenceScopeParam) =>
     api<void>(`/events/${seriesId}/occurrences/${key}`, { method: "DELETE", query: { scope } }),
+  /** One date of a series, with its own edits and meeting. */
+  getOccurrence: (seriesId: string, key: string) => api<CalendarEvent>(`/events/${seriesId}/occurrences/${key}`),
+  respond: (id: string, status: Exclude<AttendeeStatus, "needs_action">) =>
+    api<CalendarEvent>(`/events/${id}/response`, { method: "PUT", body: { status } }),
+  /** A working Meet Mind meeting: created if missing, replaced if it has already been held. */
+  addMeeting: (id: string, occurrence?: string) =>
+    api<CalendarEvent>(`/events/${id}/meeting`, { method: "POST", query: { occurrence } }),
   /** Timed events overlapping [start, end); `exclude` = ids of the event being edited. */
   conflicts: (start: string, end: string, exclude: string[] = [], signal?: AbortSignal) =>
     api<CalendarEvent[]>("/events/conflicts", { query: { start, end, exclude }, signal }),

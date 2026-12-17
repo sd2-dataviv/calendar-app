@@ -11,9 +11,10 @@ export type NotificationType =
   | "system"
   | "calendar_shared"
   | "daily_agenda"
-  | "weekly_report";
+  | "weekly_report"
+  | "event_invitation";
 /** The viewer's access to a calendar / event, weakest last. */
-export type AccessRole = "owner" | "edit" | "view" | "free_busy";
+export type AccessRole = "owner" | "edit" | "view" | "invited" | "free_busy";
 export type ShareRole = "free_busy" | "view" | "edit";
 export type CalendarViewName = "day" | "week" | "month" | "year";
 export type TimeFormat = "12h" | "24h";
@@ -109,6 +110,16 @@ export interface Attendee {
   email: string;
   name: string | null;
   response_status: AttendeeStatus;
+  invited?: boolean;
+  /** How they were told. Null while `invited`: the app couldn't reach them, so send them the link. */
+  invited_via?: "app" | "email" | null;
+}
+
+/** A Meet Mind meeting. */
+export interface MeetingLink {
+  join_url: string;
+  join_code: string;
+  time_limit_minutes: number | null;
 }
 
 export interface Reminder {
@@ -148,6 +159,15 @@ export interface CalendarEvent {
   ical_uid: string | null;
   /** The viewer's access; free/busy instances are anonymous "Busy" blocks. */
   access: AccessRole;
+  /** The event has a Meet Mind meeting; `meeting` is null until its link exists (a series has one per date). */
+  video_meeting: boolean;
+  meeting: MeetingLink | null;
+  /** After saving: why the meeting couldn't be created (the event itself was saved). */
+  meeting_error: string | null;
+  /** The viewer's own answer; null if they weren't invited. */
+  my_response: AttendeeStatus | null;
+  /** Who runs the event, when the viewer only sees it because they were invited. */
+  organizer: Person | null;
 }
 
 /** Which part of a recurring series an edit or delete applies to. */
@@ -167,6 +187,8 @@ export interface EventPayload {
   reminders?: number[] | null;
   attendees?: { email: string; name?: string | null; response_status?: AttendeeStatus }[];
   rrule?: string | null;
+  /** Omit to leave it as it is. */
+  video_meeting?: boolean | null;
 }
 
 export interface Task {
@@ -241,6 +263,7 @@ export interface ServerMeta {
   assistant_enabled: boolean;
   /** Accounts and passwords live on the platform: no sign-up or password change here. */
   platform_login: boolean;
+  meet_mind_enabled: boolean;
 }
 
 export interface TimeRange {

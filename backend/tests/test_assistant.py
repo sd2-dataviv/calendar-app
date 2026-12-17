@@ -69,7 +69,7 @@ def test_finds_time_and_drafts_an_event(user, db):
     (first,) = model.calls[0][0]
     assert first["role"] == "user" and first["content"].endswith("Find me an hour on Monday")
     assert "UTC" in first["content"] and "Personal (default)" in first["content"]
-    assert model.calls[0][1] is assistant_module.TOOLS
+    assert model.calls[0][1] == assistant_module.available_tools()
 
 
 def test_briefing_spells_out_the_week_and_month(user, db, monkeypatch):

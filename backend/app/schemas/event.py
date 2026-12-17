@@ -1,11 +1,12 @@
 import uuid
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from app.models.enums import AttendeeStatus, EventStatus
-from app.schemas.calendar import AccessRole, CalendarOut, CategoryOut
+from app.schemas.calendar import AccessRole, CalendarOut, CalendarOwner, CategoryOut
 from app.schemas.common import AwareDatetime, NonBlankStr, ORMModel, TimeZoneName
 
 MAX_REMINDER_MINUTES = 40320  # 4 weeks
@@ -14,7 +15,8 @@ MAX_REMINDER_MINUTES = 40320  # 4 weeks
 class AttendeeIn(BaseModel):
     email: EmailStr
     name: str | None = Field(default=None, max_length=120)
-    response_status: AttendeeStatus = AttendeeStatus.needs_action
+    # Ignored for people who were invited: only they can answer.
+    response_status: AttendeeStatus | None = None
 
 
 class AttendeeOut(ORMModel):
@@ -22,6 +24,9 @@ class AttendeeOut(ORMModel):
     email: str
     name: str | None
     response_status: AttendeeStatus
+    invited: bool = False
+    # How they were told. Null with `invited` true: the app couldn't reach them, so send them the link.
+    invited_via: Literal["app", "email"] | None = None
 
 
 class EventBase(BaseModel):
@@ -45,6 +50,11 @@ class EventBase(BaseModel):
         default=None,
         max_length=500,
         description="RFC 5545 recurrence rule, e.g. FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10. Null = single event.",
+    )
+
+    video_meeting: bool | None = Field(
+        default=None,
+        description="Give the event a Meet Mind video meeting (or remove it). Omit to leave it as it is.",
     )
 
     @field_validator("rrule")
@@ -101,6 +111,18 @@ class ReminderOut(ORMModel):
     sent_at: datetime | None
 
 
+class MeetingLink(BaseModel):
+    """A Meet Mind meeting."""
+
+    join_url: str
+    join_code: str
+    time_limit_minutes: int | None = None  # Meet Mind ends the meeting after this long
+
+
+class ResponseIn(BaseModel):
+    status: Literal["accepted", "declined", "tentative"]
+
+
 class EventOut(ORMModel):
     id: uuid.UUID
     title: str
@@ -127,7 +149,14 @@ class EventOut(ORMModel):
     recurring_event_id: uuid.UUID | None = None
     original_start_at: datetime | None = None
     ical_uid: str | None = None
-    # The viewer's access: owner | edit | view | free_busy (free/busy instances are anonymized).
+    # Meet Mind. `meeting` is null until the meeting exists: a series gets one per date.
+    video_meeting: bool = False
+    meeting: MeetingLink | None = None
+    meeting_error: str | None = None  # the event was saved, but its meeting couldn't be created
+    # Invitations: the viewer's own answer (null if not invited) and, for invited viewers, who runs the event.
+    my_response: AttendeeStatus | None = None
+    organizer: CalendarOwner | None = None
+    # The viewer's access: owner | edit | view | invited | free_busy (free/busy instances are anonymized).
     access: AccessRole = "owner"
 
 

@@ -49,7 +49,8 @@ export function toFcEvent(e: CalendarEvent): EventInput {
     // Only events the user may change can be dragged or resized.
     editable: canEdit(e),
     classNames: [
-      e.status === "tentative" ? "is-tentative" : "",
+      // Also invitations the user hasn't said yes to.
+      e.status === "tentative" || e.my_response === "needs_action" || e.my_response === "tentative" ? "is-tentative" : "",
       e.status === "cancelled" ? "is-cancelled" : "",
       busyOnly ? "is-busy" : "",
       e.access !== "owner" ? "is-shared" : "",

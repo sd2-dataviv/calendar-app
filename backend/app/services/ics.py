@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.core.errors import AppError
 from app.models import Calendar, Event, EventAttendee, EventCategory, User
 from app.models.enums import AttendeeStatus, EventStatus
-from app.schemas.event import MAX_REMINDER_MINUTES, ImportResult
+from app.schemas.event import MAX_REMINDER_MINUTES, ImportResult, MeetingLink
 from app.services import recurrence as rec
 from app.services.reminders import sync_event_reminders
 from app.services.time_utils import normalize_all_day, utcnow
@@ -117,6 +117,28 @@ def _vevent(event: Event, uid: str, *, master: Event | None = None) -> IEvent:
         alarm.add("trigger", timedelta(minutes=-r.minutes_before))
         ve.add_component(alarm)
     return ve
+
+
+def export_invitation(db: Session, event: Event, organizer: User, meeting: MeetingLink | None) -> bytes:
+    """One event (or series) as a file an invited person can add to any calendar app."""
+    master = db.get(Event, event.recurring_event_id) if event.recurring_event_id else None
+    ve = _vevent(event, event_uid(master or event), master=master)
+    ve.subcomponents.clear()  # reminders are the organizer's own
+    ve.pop("categories", None)
+    org = vCalAddress(f"mailto:{organizer.email}")
+    org.params["CN"] = vText(organizer.full_name)
+    ve.add("organizer", org, encode=0)
+    if meeting is not None:
+        ve.add("url", meeting.join_url)
+        ve.pop("description", None)
+        ve.add("description", "\n\n".join(filter(None, [f"Join with Meet Mind: {meeting.join_url}", event.description])))
+    cal = ICalendar()
+    cal.add("prodid", PRODID)
+    cal.add("version", "2.0")
+    cal.add("calscale", "GREGORIAN")
+    cal.add_component(ve)
+    cal.add_missing_timezones()
+    return cal.to_ical()
 
 
 def export_calendars(db: Session, calendars: list[Calendar], name: str) -> bytes:
@@ -305,9 +327,13 @@ def _apply(event: Event, p: _Parsed, calendar: Calendar, categories: dict[str, E
     event.all_day = p.all_day
     event.timezone = p.timezone
     event.status = p.status
+    invited = {a.email: (a.response_status, a.invited_at, a.invited_via) for a in event.attendees if a.invited}
     event.attendees.clear()
     for email, name, status in p.attendees:
-        event.attendees.append(EventAttendee(email=email, name=name, response_status=status))
+        answer, at, via = invited.get(email, (status, None, None))
+        event.attendees.append(
+            EventAttendee(email=email, name=name, response_status=answer, invited_at=at, invited_via=via)
+        )
 
 
 def _fallback_uid(comp: IEvent) -> str:

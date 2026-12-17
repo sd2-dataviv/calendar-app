@@ -5,8 +5,8 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError
-from app.models import Calendar, Event
-from app.models.enums import CalendarType, EventStatus
+from app.models import Calendar, Event, EventAttendee, User
+from app.models.enums import AttendeeStatus, CalendarType, EventStatus
 from app.repositories.calendars import Access, accessible_ids, calendar_access
 
 
@@ -28,6 +28,11 @@ def get_event_with_access(
     """The event and the user's access to it; 404 below `min_access`."""
     ev = db.get(Event, event_id)
     access = calendar_access(db, user_id, ev.calendar) if ev is not None else 0
+    if ev is not None and access < Access.invited:
+        user = db.get(User, user_id)
+        # Also after declining, so they can change their mind.
+        if user is not None and any(a.invited and a.email == user.email for a in ev.attendees):
+            access = Access.invited
     if ev is None or access < min_access:
         raise NotFoundError("Event not found")
     return ev, Access(access)
@@ -45,6 +50,19 @@ def list_overrides(db: Session, master_ids: list[uuid.UUID]) -> list[Event]:
     return list(db.scalars(select(Event).where(Event.recurring_event_id.in_(master_ids))).unique())
 
 
+def invited_ids(user_id: uuid.UUID):
+    """Subquery of events the user was invited to and hasn't declined."""
+    return (
+        select(EventAttendee.event_id)
+        .join(User, User.email == EventAttendee.email)
+        .where(
+            User.id == user_id,
+            EventAttendee.invited_at.is_not(None),
+            EventAttendee.response_status != AttendeeStatus.declined,
+        )
+    )
+
+
 def overlaps(start: datetime, end: datetime):
     """Events intersecting [start, end). Zero-length events at `start` are included."""
     return and_(Event.start_at < end, or_(Event.end_at > start, Event.start_at >= start))
@@ -58,11 +76,13 @@ def filtered(
     calendar_type: CalendarType | None,
     statuses: list[EventStatus] | None,
     min_access: Access = Access.owner,
+    invited: bool = False,
 ):
     if min_access >= Access.owner:
-        stmt = stmt.where(Calendar.user_id == user_id)
+        reach = Calendar.user_id == user_id
     else:
-        stmt = stmt.where(Event.calendar_id.in_(accessible_ids(user_id, min_access)))
+        reach = Event.calendar_id.in_(accessible_ids(user_id, min_access))
+    stmt = stmt.where(or_(reach, Event.id.in_(invited_ids(user_id))) if invited else reach)
     if calendar_ids:
         stmt = stmt.where(Event.calendar_id.in_(calendar_ids))
     if category_ids:
@@ -85,10 +105,11 @@ def range_candidates(
     calendar_type: CalendarType | None = None,
     statuses: list[EventStatus] | None = None,
     min_access: Access = Access.owner,
+    invited: bool = False,
 ) -> tuple[list[Event], list[Event], list[Event]]:
     """Rows that may produce occurrences in [start, end): (single events, series masters, overrides)."""
     f = lambda stmt: filtered(  # noqa: E731
-        stmt, user_id, calendar_ids, category_ids, calendar_type, statuses, min_access
+        stmt, user_id, calendar_ids, category_ids, calendar_type, statuses, min_access, invited
     )
     singles = db.scalars(
         f(owned_events()).where(Event.rrule.is_(None), Event.recurring_event_id.is_(None), overlaps(start, end))

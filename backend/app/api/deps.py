@@ -69,3 +69,21 @@ def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_platform_token(
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    auth_token: Annotated[str | None, Depends(_auth_token)],
+) -> str | None:
+    """The caller's platform token, for calling other WorkflowHub apps as them. Use with CurrentUser,
+    which checks it; None when they signed in another way."""
+    if auth_token:
+        return auth_token.strip() or None
+    if creds is not None and creds.scheme.lower() == "bearer" and settings.platform_sso_enabled:
+        token = creds.credentials
+        if not platform.is_own_access_token(token):
+            return token
+    return None
+
+
+PlatformToken = Annotated[str | None, Depends(get_platform_token)]

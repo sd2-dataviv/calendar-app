@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Plus, Sparkles, Video, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 
@@ -24,7 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { useCalendars, useCategories, useSaveEvent } from "@/hooks/queries";
+import { useCalendars, useCategories, useMeta, useSaveEvent } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { useEventUi } from "@/hooks/use-event-ui";
 import { writableCalendars } from "@/lib/access";
@@ -150,6 +150,7 @@ function EventForm({
   const calendars = writableCalendars(allCalendars);
   const { data: categories = [] } = useCategories();
   const save = useSaveEvent();
+  const { data: meta } = useMeta();
   const [formError, setFormError] = useState<string | null>(null);
   const [attendeeInput, setAttendeeInput] = useState("");
   const [findOpen, setFindOpen] = useState(false);
@@ -245,7 +246,14 @@ function EventForm({
   });
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-4" noValidate>
+    <form
+      onSubmit={(e) => {
+        addAttendee(); // an address that was typed but not added yet would otherwise be lost
+        return onSubmit(e);
+      }}
+      className="grid gap-4"
+      noValidate
+    >
       <FormField label="Title" htmlFor="ev-title" error={errors.title?.message}>
         <Input id="ev-title" placeholder="Add a title" autoFocus className="text-base" {...register("title")} />
       </FormField>
@@ -375,6 +383,26 @@ function EventForm({
         </FormField>
       </div>
 
+      {(meta?.meet_mind_enabled || initial.videoMeeting) && (
+        <div className="flex items-start gap-2">
+          <Controller
+            control={control}
+            name="videoMeeting"
+            render={({ field }) => (
+              <Switch id="ev-meeting" className="mt-0.5" checked={field.value} onCheckedChange={field.onChange} />
+            )}
+          />
+          <div>
+            <Label htmlFor="ev-meeting">
+              <Video className="size-4" /> Meet Mind meeting
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Adds a join link to the event and its invitations. You&apos;re the host.
+            </p>
+          </div>
+        </div>
+      )}
+
       <FormField label="Location" htmlFor="ev-location" error={errors.location?.message}>
         <Input id="ev-location" placeholder="Add a location or meeting link" {...register("location")} />
       </FormField>
@@ -438,6 +466,10 @@ function EventForm({
             ))}
           </ul>
         )}
+        <p className="text-xs text-muted-foreground">
+          People you add are invited when you save: the event appears in their My Calendar
+          {meta?.email_enabled ? ", or they get an e-mail." : "."}
+        </p>
       </FormField>
 
       <FormField label="Description" htmlFor="ev-desc" error={errors.description?.message}>

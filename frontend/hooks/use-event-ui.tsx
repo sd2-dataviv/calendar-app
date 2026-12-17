@@ -98,7 +98,10 @@ export function EventUiProvider({ children }: { children: React.ReactNode }) {
     try {
       const ev = await eventService.get(eventOrId);
       const isMaster = ev.is_recurring && !ev.recurring_event_id;
-      setDetails(isMaster && occurrenceStart ? occurrenceOf(ev, occurrenceStart) : ev);
+      if (!isMaster || !occurrenceStart) return setDetails(ev);
+      const key = occurrenceKey(occurrenceOf(ev, occurrenceStart).start_at);
+      // The date may have been removed from the series since the notification: show the series then.
+      setDetails(await eventService.getOccurrence(ev.id, key).catch(() => ev));
     } catch (e) {
       toast.error(errorMessage(e, "Event not found"));
     }
@@ -118,7 +121,7 @@ export function EventUiProvider({ children }: { children: React.ReactNode }) {
         defaults={modal.defaults}
         onOpenChange={(open) => setModal((m) => ({ ...m, open }))}
       />
-      <EventDetails event={details} onOpenChange={(o) => !o && setDetails(null)} onEdit={openEdit} />
+      <EventDetails event={details} onOpenChange={(o) => !o && setDetails(null)} onEdit={openEdit} onChanged={setDetails} />
       <ScopeDialog action={scopeAction} onResolve={resolveScope} />
     </EventUiContext.Provider>
   );

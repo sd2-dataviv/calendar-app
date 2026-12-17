@@ -33,6 +33,18 @@ def send_notification_email(notification_id: str) -> bool:
         return email_service.send_notification_email(db, uuid.UUID(notification_id))
 
 
+@celery_app.task(
+    name="app.workers.tasks.send_invitation_email",
+    autoretry_for=(OSError,),
+    retry_backoff=30,
+    retry_backoff_max=600,
+    max_retries=5,
+)
+def send_invitation_email(to: str, subject: str, text: str, reply_to: str, invite_ics: str | None = None) -> None:
+    """To an attendee who has no account here (the others get a notification)."""
+    email_service.send_email(to, subject, text, reply_to=reply_to, invite_ics=invite_ics)
+
+
 @celery_app.task(name="app.workers.tasks.send_digests")
 def send_digests() -> int:
     queue: list[uuid.UUID] = []

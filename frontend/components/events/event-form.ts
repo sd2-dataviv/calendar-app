@@ -31,6 +31,8 @@ export const eventFormSchema = z
     attendees: z.array(z.object({ email: z.email("Invalid email"), name: z.string() })).max(100),
     /** RFC 5545 rule; "" = does not repeat. */
     rrule: z.string().max(500),
+    /** Give the event a Meet Mind meeting. */
+    videoMeeting: z.boolean(),
   })
   .superRefine((v, ctx) => {
     if (v.allDay) {
@@ -99,6 +101,7 @@ export function initialEventValues(opts: {
       reminders: event.reminders.map((r) => r.minutes_before),
       attendees: event.attendees.map((a) => ({ email: a.email, name: a.name ?? "" })),
       rrule: event.rrule ?? "",
+      videoMeeting: event.video_meeting ?? false,
     };
   }
 
@@ -142,6 +145,7 @@ export function initialEventValues(opts: {
     reminders: !allDay && defaultReminder !== null ? [defaultReminder] : [],
     attendees: [],
     rrule: "",
+    videoMeeting: false,
   };
 }
 
@@ -162,5 +166,6 @@ export function eventFormToPayload(v: EventFormValues, tz: string): EventPayload
     reminders: [...new Set(v.reminders)].sort((a, b) => a - b),
     attendees: v.attendees.map((a) => ({ email: a.email.trim(), name: a.name.trim() || null })),
     rrule: v.rrule.trim() || null,
+    video_meeting: v.videoMeeting,
   };
 }

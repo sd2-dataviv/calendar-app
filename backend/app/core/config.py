@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     wfh_app_api_audience: str = ""
     wfh_token_cache_seconds: int = 60
 
+    # Meet Mind video meetings. WorkflowHub injects the first two because node.yaml lists meet-mind-ai
+    # under `uses:`; without MEET_MIND_AI_API_URL the feature is off.
+    meet_mind_ai_api_url: str = ""
+    wfh_app_key: str = ""
+    meet_mind_web_url: str = "https://meet-mind-ai.instavivai.com"  # where people open the meeting
+
     @property
     def platform_sso_enabled(self) -> bool:
         return self.wfh_auth_mode.strip().lower() != "none"
@@ -73,6 +79,10 @@ class Settings(BaseSettings):
     @property
     def assistant_enabled(self) -> bool:
         return bool(self.llm_base_url and self.llm_model and self.llm_api_key.strip())
+
+    @property
+    def meet_mind_enabled(self) -> bool:
+        return bool(self.meet_mind_ai_api_url.strip())
 
     @property
     def email_enabled(self) -> bool:

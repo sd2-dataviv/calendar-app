@@ -108,6 +108,7 @@ def busy_of(
         db, viewer_id, start, end,
         calendar_ids=calendar_ids,
         min_access=Access.free_busy if calendar_ids else Access.owner,
+        invited=not calendar_ids,  # meetings they said yes (or nothing yet) to take up their time too
     )
     return merge(
         (max(e.start_at, start), min(e.end_at, end))

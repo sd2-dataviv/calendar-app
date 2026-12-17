@@ -28,6 +28,7 @@ def meta() -> dict[str, bool]:
         "email_enabled": settings.email_enabled,
         "assistant_enabled": settings.assistant_enabled,
         "platform_login": settings.platform_login,
+        "meet_mind_enabled": settings.meet_mind_enabled,
     }
 
 

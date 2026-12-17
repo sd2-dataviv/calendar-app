@@ -38,6 +38,7 @@ class NotificationType(str, enum.Enum):
     calendar_shared = "calendar_shared"
     daily_agenda = "daily_agenda"
     weekly_report = "weekly_report"
+    event_invitation = "event_invitation"
 
 
 class ShareRole(str, enum.Enum):

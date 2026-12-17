@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -58,6 +58,8 @@ class Event(UUIDPk, Timestamped, Base):
     status: Mapped[EventStatus] = mapped_column(
         str_enum(EventStatus, "event_status"), default=EventStatus.confirmed, nullable=False
     )
+    # The event has a Meet Mind video meeting (see EventMeeting for the links).
+    video_meeting: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     # --- Recurrence (RFC 5545) ---------------------------------------------------------
     # A series "master" carries an RRULE (without the "RRULE:" prefix), expanded in `timezone`.
     rrule: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -93,10 +95,43 @@ class EventAttendee(UUIDPk, Timestamped, Base):
     event_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("events.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), index=True, nullable=False)
     name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     response_status: Mapped[AttendeeStatus] = mapped_column(
         str_enum(AttendeeStatus, "attendee_status"), default=AttendeeStatus.needs_action, nullable=False
     )
 
+    # Set once this person was invited. Only then does the event show up in their own calendar:
+    # attendees that were just noted down (old events, .ics imports) are never told or shown anything.
+    invited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # How they were told: "app", "email", or NULL when the app had no way to reach them.
+    invited_via: Mapped[str | None] = mapped_column(String(8), nullable=True)
+
     event: Mapped[Event] = relationship(back_populates="attendees")
+
+    @property
+    def invited(self) -> bool:
+        return self.invited_at is not None
+
+
+class EventMeeting(UUIDPk, Timestamped, Base):
+    """A Meet Mind meeting. Each can be used once, so every date of a series has its own."""
+
+    __tablename__ = "event_meetings"
+    __table_args__ = (
+        Index(
+            "uq_event_meetings_occurrence", "event_id", "occurrence_start_at",
+            unique=True, postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    # The single event, or the series.
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), nullable=False)
+    # Original start of the occurrence (NULL for a single event).
+    occurrence_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    meeting_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    join_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    time_limit_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

@@ -10,6 +10,7 @@ export const ROLE_LABEL: Record<AccessRole, string> = {
   owner: "Owner",
   edit: "Can edit",
   view: "View only",
+  invited: "Invited",
   free_busy: "Free/busy only",
 };
 

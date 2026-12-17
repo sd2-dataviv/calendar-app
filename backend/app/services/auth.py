@@ -18,6 +18,7 @@ from app.core.security import (
 )
 from app.models import RefreshToken, User, UserPreferences
 from app.schemas.auth import LoginIn, RegisterIn
+from app.services import invitations
 from app.services.platform import PlatformIdentity
 from app.services.seed import seed_user_defaults
 
@@ -113,6 +114,7 @@ def platform_user(db: Session, ident: PlatformIdentity, timezone: str | None = N
                 raise
         else:
             seed_user_defaults(db, user)
+            invitations.claim(db, user)
             db.commit()
             db.refresh(user)
     if not user.is_active:

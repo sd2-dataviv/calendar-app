@@ -88,6 +88,14 @@ export function ProposalCard({
           {proposal.kind === "create_event" && proposal.event.location && (
             <p className="text-xs text-muted-foreground">Where: {proposal.event.location}</p>
           )}
+          {proposal.kind === "create_event" && proposal.event.video_meeting && (
+            <p className="text-xs text-muted-foreground">With a Meet Mind meeting</p>
+          )}
+          {proposal.kind === "create_event" && !!proposal.event.attendees?.length && (
+            <p className="text-xs break-words text-muted-foreground">
+              Will invite: {proposal.event.attendees.map((a) => a.email).join(", ")}
+            </p>
+          )}
           {proposal.kind === "create_event" && proposal.event.rrule && (
             <p className="text-xs text-muted-foreground">Repeats ({proposal.event.rrule})</p>
           )}

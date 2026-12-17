@@ -25,6 +25,7 @@ const base: EventFormValues = {
   reminders: [10],
   attendees: [],
   rrule: "",
+  videoMeeting: false,
 };
 
 const issues = (v: unknown) => {

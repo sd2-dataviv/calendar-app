@@ -126,6 +126,7 @@ export function WorkingHoursCard() {
 const CHANNEL_ROWS: { type: string; label: string; hint: string }[] = [
   { type: "event_reminder", label: "Event reminders", hint: "Before your events start" },
   { type: "task_due", label: "Task due", hint: "When a task falls due" },
+  { type: "event_invitation", label: "Invitations", hint: "When you're invited, an invitation changes, or someone replies" },
   { type: "calendar_shared", label: "Sharing", hint: "When someone shares a calendar with you" },
 ];
 

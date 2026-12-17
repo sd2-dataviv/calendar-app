@@ -20,7 +20,7 @@ from app.repositories.calendars import Access
 from app.repositories.events import filtered, owned_events
 from app.schemas.dashboard import SearchResults
 from app.schemas.event import EventOut
-from app.services.events import decorate, expand_range, to_out
+from app.services.events import access_to, decorate, enrich, expand_range, to_out
 
 
 @dataclass
@@ -76,7 +76,7 @@ def _search_event_instances(db: Session, user: User, f: SearchFilters) -> tuple[
     found = expand_range(
         db, user.id, f.start, f.end,
         calendar_ids=f.calendar_ids or None, category_ids=f.category_ids or None,
-        statuses=f.event_statuses or None, min_access=Access.view,
+        statuses=f.event_statuses or None, min_access=Access.invited,
     )
     q, who = f.q.casefold(), f.attendee.casefold()
     hits = [
@@ -90,7 +90,7 @@ def _search_event_instances(db: Session, user: User, f: SearchFilters) -> tuple[
 def _search_event_rows(db: Session, user: User, f: SearchFilters) -> tuple[list[EventOut], int]:
     stmt = filtered(
         owned_events(), user.id, f.calendar_ids or None, f.category_ids or None, None, f.event_statuses or None,
-        Access.view,
+        Access.view, invited=True,
     )
     if f.q:
         stmt = stmt.where(_event_text_match(_like(f.q)))
@@ -111,7 +111,8 @@ def _search_event_rows(db: Session, user: User, f: SearchFilters) -> tuple[list[
     master_ids = {e.recurring_event_id for e in rows if e.recurring_event_id}
     masters = {m.id: m for m in db.scalars(select(Event).where(Event.id.in_(master_ids)))} if master_ids else {}
     access = cal_repo.access_map(db, user.id)
-    return [decorate(to_out(e, master=masters.get(e.recurring_event_id)), access[e.calendar_id]) for e in rows], total
+    outs = [to_out(e, master=masters.get(e.recurring_event_id)) for e in rows]
+    return enrich(db, user, [decorate(e, access_to(e, user, access)) for e in outs]), total
 
 
 def _search_tasks(db: Session, user: User, f: SearchFilters) -> tuple[list[Task], int]:

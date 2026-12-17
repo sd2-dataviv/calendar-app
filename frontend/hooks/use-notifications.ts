@@ -59,6 +59,10 @@ export function useNotificationPoller(onOpen?: (n: { event_id: string | null; ta
       qc.invalidateQueries({ queryKey: keys.calendars });
       qc.invalidateQueries({ queryKey: ["events"] });
     }
+    if (fresh.some((n) => n.type === "event_invitation")) {
+      // An invitation, a reply or a change to a joint event: what's on the calendar has changed.
+      qc.invalidateQueries({ queryKey: ["events"] });
+    }
     for (const n of fresh.slice(0, 3)) {
       const openable = !!(n.event_id || n.task_id);
       toast(n.title, {

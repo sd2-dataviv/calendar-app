@@ -20,6 +20,7 @@ DEFAULT_CHANNELS: dict[str, dict[str, bool]] = {
     NotificationType.event_reminder.value: {"email": True, "browser": True},
     NotificationType.task_due.value: {"email": True, "browser": True},
     NotificationType.calendar_shared.value: {"email": True, "browser": True},
+    NotificationType.event_invitation.value: {"email": True, "browser": True},
     NotificationType.daily_agenda.value: {"email": True, "browser": False},
     NotificationType.weekly_report.value: {"email": True, "browser": False},
     NotificationType.system.value: {"email": False, "browser": True},
@@ -28,6 +29,7 @@ CONFIGURABLE_TYPES = (
     NotificationType.event_reminder.value,
     NotificationType.task_due.value,
     NotificationType.calendar_shared.value,
+    NotificationType.event_invitation.value,
 )
 # A queued e-mail is "leased" for this long; if it still isn't sent the sweep re-queues it.
 EMAIL_LEASE = timedelta(minutes=10)

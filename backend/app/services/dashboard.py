@@ -25,9 +25,9 @@ def get_summary(db: Session, user: User) -> DashboardSummary:
     # Widen by a day each side so floating all-day events are caught, then filter precisely.
     # Recurring series are expanded into their individual occurrences. Cancelled events are
     # listed too (the UI strikes them through, as the calendar does) so they don't seem to vanish.
-    # Calendars shared with the user (view or edit) are included, as on the calendar page.
+    # Calendars shared with the user (view or edit) and invitations are included, as on the calendar page.
     candidates = expand_range(
-        db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1), min_access=Access.view
+        db, user.id, day_start - timedelta(days=1), horizon_end + timedelta(days=1), min_access=Access.invited
     )
     today_events = [e for e in candidates if event_occurs_on(e, today, tz)]
     today_ids = {e.occurrence_id for e in today_events}

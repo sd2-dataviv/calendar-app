@@ -1,6 +1,7 @@
 """Calendars, categories and who may access which calendar.
 
-Access levels, weakest first: free/busy < view < edit < owner. A calendar the user has no
+Access levels, weakest first: free/busy < invited < view < edit < owner. `invited` is access to one
+event (the user was invited to it), never to a whole calendar. A calendar the user has no
 access to behaves as if it did not exist (404), and so does one they can see but not change
 when they try to change it.
 """
@@ -17,9 +18,10 @@ from app.models.enums import ShareRole
 
 class Access(enum.IntEnum):
     free_busy = 1
-    view = 2
-    edit = 3
-    owner = 4
+    invited = 2
+    view = 3
+    edit = 4
+    owner = 5
 
 
 ROLE_ACCESS = {ShareRole.free_busy: Access.free_busy, ShareRole.view: Access.view, ShareRole.edit: Access.edit}

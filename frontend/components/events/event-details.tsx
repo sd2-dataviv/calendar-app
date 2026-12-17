@@ -4,6 +4,7 @@ import { Bell, CalendarDays, Clock, Lock, MapPin, Pencil, Repeat, Tag, Trash2, U
 import { useState } from "react";
 
 import { ColorDot } from "@/components/common/color-dot";
+import { ANSWER_LABEL, MeetingSection, ResponseButtons } from "@/components/events/event-meeting";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,8 +37,11 @@ export function EventDetails({
   event,
   onOpenChange,
   onEdit,
+  onChanged,
 }: {
   event: CalendarEvent | null;
+  /** The shown event changed (a reply, a new meeting link). */
+  onChanged: (event: CalendarEvent) => void;
   onOpenChange: (open: boolean) => void;
   onEdit: (event: CalendarEvent) => void;
 }) {
@@ -68,6 +72,8 @@ export function EventDetails({
             </DialogHeader>
 
             <div className="grid gap-3 text-sm">
+              <ResponseButtons event={event} onChanged={onChanged} />
+              <MeetingSection event={event} onChanged={onChanged} />
               {event.status !== "confirmed" && (
                 <div>
                   <Badge variant={event.status === "cancelled" ? "destructive" : "secondary"} className="capitalize">
@@ -93,7 +99,12 @@ export function EventDetails({
                   <ColorDot color={event.calendar.color} /> {event.calendar.name}
                   <span className="text-muted-foreground capitalize">· {event.calendar.type}</span>
                 </span>
-                {owner && (
+                {event.organizer && (
+                  <span className="block text-xs text-muted-foreground">
+                    Invited by {event.organizer.full_name} ({event.organizer.email})
+                  </span>
+                )}
+                {owner && !event.organizer && (
                   <span className="block text-xs text-muted-foreground">
                     Shared by {owner.full_name} · {ROLE_LABEL[event.access]}
                   </span>
@@ -120,6 +131,10 @@ export function EventDetails({
                     {event.attendees.map((a) => (
                       <li key={a.email}>
                         {a.name ? `${a.name} <${a.email}>` : a.email}
+                        <span className="text-xs text-muted-foreground">
+                          {(a.invited || a.response_status !== "needs_action") && ` · ${ANSWER_LABEL[a.response_status]}`}
+                          {editable && a.invited && !a.invited_via && " · not in My Calendar yet, so send them the invitation"}
+                        </span>
                       </li>
                     ))}
                   </ul>

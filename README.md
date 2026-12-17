@@ -27,6 +27,10 @@ A full-stack calendar web app for personal and professional scheduling. It has i
 - Analytics: time booked, meetings, focus time, task completion and breakdowns, each compared with the previous period.
 - Advanced notification preferences: e-mail and pop-up per alert type, quiet hours, task reminder lead time, a daily agenda and a weekly report.
 
+**Meetings and invitations** (with Meet Mind AI, on WorkflowHub):
+- An event can have a Meet Mind video meeting. Saving the event creates it, with the organizer as host.
+- Attendees with a My Calendar account are notified, see the event in their own calendar and reply Yes, Maybe or No. Others get an e-mail with a calendar file if e-mail is on.
+
 | Layer | Technology |
 | --- | --- |
 | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4 · shadcn/ui · FullCalendar 6 · TanStack Query · react-hook-form + zod · Luxon |
@@ -176,6 +180,21 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 - Reminders and categories belong to the calendar's owner. Someone with edit rights can't use their own categories on it, and their edits keep the owner's reminders.
 - The dashboard and search include calendars shared with you to view or edit. Analytics and conflict checks count only your own calendars.
 
+### Invitations
+- Adding an attendee invites them. `event_attendees.invited_at` records it, so attendees from imported files or from before this feature are never notified by surprise.
+- An attendee with an account gets access to that one event (role `invited`), not to the calendar. It shows in their calendar, dashboard and search, blocks their free time, and they can reply. Declining removes it from their calendar.
+- An attendee without an account gets an e-mail with an `.ics` file, if `SMTP_HOST` is set. If it isn't, the event tells the organizer to send the invitation themselves (**Copy invitation**).
+- On the platform, someone who signs in for the first time is notified of the events they were already invited to, and sees them. Where people can register with any address, they don't: the address isn't verified.
+- Moving an event resets the replies and tells the invited people. Cancelling or deleting it, or removing a person, tells them too.
+- A reply to a series covers every date. Reminders stay with the calendar's owner: invited people don't get them.
+
+### Meet Mind meetings
+- `services/meet_mind.py` calls Meet Mind through WorkflowHub (`uses:` in `node.yaml`) with the user's own platform token. No extra API key is needed.
+- The event is always saved. If Meet Mind can't be reached, the response carries `meeting_error` and the link can be created later from the event.
+- A Meet Mind meeting has no start time, works once and ends after a set time (60 minutes by default). So a series has one meeting per date: the next date's is created when the series is saved, the others when the organizer asks. **Renew link** replaces a meeting that is already over.
+- Joining needs an Instaviv sign-in, and the host lets guests in from the waiting room.
+- Deleting the event, or switching its meeting off, closes a Meet Mind meeting nobody has joined yet.
+
 ### Scheduling assistant
 - `POST /assistant/chat` runs a tool-calling loop on an OpenAI-compatible LLM (default: INSTAVIV LLM, model `auto`) and streams progress as NDJSON: steps, tool calls, draft text, proposals and the final answer.
 - The instructions (date, working hours, rules) go inside the user message: the INSTAVIV LLM drops `system` messages.
@@ -246,8 +265,11 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 | GET / POST · PATCH / DELETE | `/calendars` · `/calendars/{id}` | Calendars (personal / professional). The default calendar can't be deleted. |
 | GET / POST · PATCH / DELETE | `/categories` · `/categories/{id}` | Event categories and colors |
 | GET | `/events?start=&end=[&type=][&calendar_id=…][&category_id=…][&status=…]` | Event instances overlapping a window (max 400 days), recurring series expanded. List filters can repeat. |
-| POST · GET / PUT / DELETE | `/events` · `/events/{id}` | Event CRUD for a single event, a whole series or an edited occurrence. The body includes `reminders`, `attendees` and `rrule`. |
+| POST · GET / PUT / DELETE | `/events` · `/events/{id}` | Event CRUD for a single event, a whole series or an edited occurrence. The body includes `reminders`, `attendees`, `rrule` and `video_meeting`. |
 | PUT / DELETE | `/events/{id}/occurrences/{key}?scope=this\|following` | Edit or delete one occurrence of a series, or it and all later ones. `key` is the original start in UTC, `YYYYMMDDTHHMMSSZ`. |
+| PUT | `/events/{id}/response` | Reply to an invitation: `{"status": "accepted"}`, `tentative` or `declined` |
+| POST | `/events/{id}/meeting[?occurrence=KEY]` | Make sure the event (or one date of a series) has a working Meet Mind meeting |
+| GET | `/events/{id}/occurrences/{key}` | One occurrence of a series |
 | GET | `/events/conflicts?start=&end=[&exclude=…]` | Timed events overlapping a window |
 | GET | `/calendars/export.ics` · `/calendars/{id}/export.ics` | iCalendar export (all calendars or one) |
 | POST | `/calendars/{id}/import` | iCalendar import (multipart `file`). Returns `{created, updated, skipped, errors}`. |
@@ -260,7 +282,7 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 | GET | `/availability?start=&end=&duration_minutes=[&with=…][&working_hours_only=]` | Free-slot suggestions (max 31 days) |
 | GET | `/analytics?start=&end=` | Time and productivity report vs. the previous period |
 | POST | `/assistant/chat` | One assistant turn, streamed as NDJSON (`503` when no model is configured) |
-| GET | `/meta` | Server capabilities, e.g. `{"email_enabled": true, "assistant_enabled": true}` |
+| GET | `/meta` | Server capabilities, e.g. `{"email_enabled": true, "assistant_enabled": true, "meet_mind_enabled": true}` |
 | GET | `/dashboard/summary` | Today's and upcoming events, overdue and due-today tasks, unread count |
 | GET | `/health` | Liveness and database check |
 
@@ -293,6 +315,8 @@ All settings come from `.env`. See [.env.example](.env.example).
 | `LLM_FALLBACK_HOST` | empty | Host to connect to if `LLM_BASE_URL`'s address can't be reached (`host.docker.internal` on WorkflowHub). TLS is still checked against `LLM_BASE_URL`'s host. |
 | `LLM_MAX_TOKENS` / `LLM_TIMEOUT_SECONDS` | `2048` / `180` | Longest answer (2048 is the INSTAVIV LLM's limit); per-request timeout |
 | `PLATFORM_LOGIN` | `false` | `true` on WorkflowHub: the login form takes platform credentials; no sign-up or local passwords |
+| `MEET_MIND_AI_API_URL` / `WFH_APP_KEY` | empty | Injected by WorkflowHub; don't set them in `.env`. Without the URL the meeting option is hidden. |
+| `MEET_MIND_WEB_URL` | `https://meet-mind-ai.instavivai.com` | Start of the join links |
 | `ASSISTANT_MAX_STEPS` | `6` | Tool rounds per turn before the model must answer |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Inlined into the frontend at build time |
 
@@ -311,7 +335,7 @@ docker compose exec backend alembic upgrade head
 
 | File | Purpose |
 | --- | --- |
-| `node.yaml` | Name, permanent key `my-calendar`, website port 80, and the shared API (`base_path: /api/v1`) |
+| `node.yaml` | Name, permanent key `my-calendar`, website port 80, the shared API (`base_path: /api/v1`), and the apps it calls (`uses: meet-mind-ai`) |
 | `docker-compose.yml` | `frontend` (nginx, the only published port) → `nextjs` + `backend`; `worker`, `beat`, `db`, `redis` |
 | `gateway/` | nginx: the website and `/api/…` on one address; NDJSON streaming for the assistant |
 | `env.template` | Runtime settings; becomes the zip's `.env` |
@@ -341,6 +365,10 @@ of the app is remembered for that platform login.
 Calls from agents and other apps carry `X-Wfh-User`, a JWT signed with `WFH_APP_API_SECRET`.
 Scripts send `X-Auth-Token: <platform token>`. Both act as that user, and only that user's
 calendars are visible.
+
+**Meet Mind.** Meet Mind must be running with Agent access (MCP) switched on. If the **Meet Mind
+meeting** switch is missing from the event form, check that `/api/v1/meta` says
+`"meet_mind_enabled": true`; if not, WorkflowHub didn't inject `MEET_MIND_AI_API_URL`.
 
 ---
 

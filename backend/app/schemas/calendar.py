@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.models.enums import CalendarType, ShareRole
 from app.schemas.common import HexColor, NonBlankStr, ORMModel
 
-AccessRole = Literal["owner", "edit", "view", "free_busy"]
+AccessRole = Literal["owner", "edit", "view", "invited", "free_busy"]
 
 
 class CalendarOwner(BaseModel):

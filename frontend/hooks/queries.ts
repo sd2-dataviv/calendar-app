@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { errorMessage } from "@/lib/api";
 import { deleteEvent, saveEvent } from "@/lib/event-actions";
+import { isOccurrence, occurrenceKey } from "@/lib/recurrence";
 import {
   calendarService,
   categoryService,
@@ -18,7 +19,7 @@ import {
   type SearchQuery,
   type TaskQuery,
 } from "@/services";
-import type { CalendarEvent, EventPayload, RecurrenceScope, TaskPayload } from "@/types";
+import type { AttendeeStatus, CalendarEvent, EventPayload, RecurrenceScope, TaskPayload } from "@/types";
 
 export const keys = {
   calendars: ["calendars"] as const,
@@ -124,11 +125,40 @@ export function useSaveEvent() {
   return useMutation({
     mutationFn: ({ target, data, scope }: SaveEventVars) => saveEvent(target, data, scope),
     onSettled: invalidate,
-    onSuccess: (_, vars) => {
+    onSuccess: (saved, vars) => {
+      if (saved.meeting_error) {
+        toast.warning("Saved, but without a meeting link", {
+          description: `${saved.meeting_error} You can create the link from the event later.`,
+          duration: 10_000,
+        });
+      }
       if (vars.message === false) return;
       const scoped = vars.target?.is_recurring && vars.scope ? SCOPE_TEXT[vars.scope] : "";
       toast.success(vars.message ?? (vars.target ? `Event updated${scoped}` : "Event created"));
     },
+  });
+}
+
+export function useRespond() {
+  const invalidate = useInvalidateSchedule();
+  return useMutation({
+    mutationFn: ({ event, status }: { event: CalendarEvent; status: Exclude<AttendeeStatus, "needs_action"> }) =>
+      eventService.respond(event.id, status),
+    onSuccess: invalidate,
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+}
+
+export function useAddMeeting() {
+  const invalidate = useInvalidateSchedule();
+  return useMutation({
+    mutationFn: (event: CalendarEvent) =>
+      // An individually edited date is its own row; any other date is found through its series.
+      isOccurrence(event) && event.id === event.recurring_event_id
+        ? eventService.addMeeting(event.id, occurrenceKey(event.original_start_at!))
+        : eventService.addMeeting(event.id),
+    onSuccess: invalidate,
+    onError: (e) => toast.error(errorMessage(e)),
   });
 }
 

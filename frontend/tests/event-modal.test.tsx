@@ -42,10 +42,11 @@ const clash = {
 const posts = (m: ReturnType<typeof vi.fn>) =>
   m.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST");
 
-function setup(conflicts: CalendarEvent[] = []) {
+function setup(conflicts: CalendarEvent[] = [], meetMind = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(keys.calendars, calendars);
   qc.setQueryData(keys.categories, []);
+  qc.setQueryData(keys.meta, { email_enabled: false, assistant_enabled: false, platform_login: true, meet_mind_enabled: meetMind });
   const fetchMock = vi.fn(async (url: string) => (String(url).includes("/events/conflicts") ? json(conflicts) : json({})));
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -92,6 +93,23 @@ describe("EventModal", () => {
   it("starts as a one-off event", () => {
     setup();
     expect(screen.getByRole("combobox", { name: "Repeat" })).toHaveTextContent("Does not repeat");
+  });
+
+  it("offers a Meet Mind meeting only when it is connected", () => {
+    setup();
+    expect(screen.queryByLabelText("Meet Mind meeting")).not.toBeInTheDocument();
+  });
+
+  it("sends the meeting choice and an address that was typed but not added", async () => {
+    const { user, fetchMock } = setup([], true);
+    await user.type(screen.getByLabelText("Title"), "Kickoff");
+    await user.click(screen.getByLabelText("Meet Mind meeting"));
+    await user.type(screen.getByLabelText("Attendee email"), "bob@example.com");
+    await user.click(screen.getByRole("button", { name: "Create event" }));
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+    const body = JSON.parse(String((posts(fetchMock)[0][1] as RequestInit).body));
+    expect(body.video_meeting).toBe(true);
+    expect(body.attendees).toEqual([expect.objectContaining({ email: "bob@example.com" })]);
   });
 
   it("adds and removes attendees", async () => {
