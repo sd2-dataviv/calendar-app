@@ -4,9 +4,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { setAccessToken, setSessionExpiredHandler, startSession } from "@/lib/api";
+import { setAccessToken, setSessionExpiredHandler, setSessionUser, startSession } from "@/lib/api";
 import { browserTimeZone } from "@/lib/datetime";
-import { forgetSignOut, rememberSignOut } from "@/lib/platform-sso";
+import { forgetSignOut, rememberSignOut, storeLoginToken } from "@/lib/platform-sso";
 import { authService } from "@/services";
 import type { Preferences, TokenResponse, User } from "@/types";
 
@@ -55,6 +55,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const applySession = useCallback(
     (data: TokenResponse | null) => {
+      setSessionUser(data?.user.id ?? null);
       if (data) {
         setAccessToken(data.access_token);
         setUserState(data.user);
@@ -87,8 +88,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      applySession(await authService.login(email, password));
+      const data = await authService.login(email, password, browserTimeZone());
+      // On WorkflowHub there is no refresh cookie: keep the platform token for the next page load.
+      storeLoginToken(data.platform_session ? data.access_token : null);
       forgetSignOut();
+      applySession(data);
     },
     [applySession],
   );

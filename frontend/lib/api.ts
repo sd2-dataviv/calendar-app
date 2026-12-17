@@ -1,5 +1,5 @@
 import { API_URL } from "@/lib/api-url";
-import { exchangePlatformToken, isNewPlatformLogin, usablePlatformToken } from "@/lib/platform-sso";
+import { platformSignIn } from "@/lib/platform-sso";
 import type { TokenResponse } from "@/types";
 
 export { API_URL };
@@ -27,11 +27,17 @@ export class ApiError extends Error {
 }
 
 let accessToken: string | null = null;
+let sessionUserId: string | null = null;
 let onSessionExpired: (() => void) | null = null;
 let refreshInFlight: Promise<TokenResponse | null> | null = null;
 
 export function setAccessToken(token: string | null) {
   accessToken = token;
+}
+
+/** The user this page is showing, so a later re-login as someone else is noticed. */
+export function setSessionUser(id: string | null) {
+  sessionUserId = id;
 }
 
 export function getAccessToken() {
@@ -118,34 +124,20 @@ function exclusive(run: () => Promise<TokenResponse | null>): Promise<TokenRespo
 }
 
 /**
- * Exchange the httpOnly refresh cookie for a new access token. When that fails and the app was
- * opened through WorkflowHub, sign in again with the current platform login.
+ * A new session after the API refused our token: the current platform login when opened through
+ * WorkflowHub, otherwise the httpOnly refresh cookie.
  */
 export function refreshSession(): Promise<TokenResponse | null> {
-  return exclusive(async () => {
-    const data = await cookieRefresh();
-    if (data) return data;
-    const token = await usablePlatformToken();
-    return token ? exchangePlatformToken(token) : null;
-  });
+  const refused = accessToken;
+  return exclusive(async () => (await platformSignIn(refused)) ?? cookieRefresh());
 }
 
 /**
- * First session of a page load. Follows the platform: a platform login we have not seen yet
- * (first visit, or someone else signed in to WorkflowHub) wins over the stored cookie session.
+ * First session of a page load. Follows the platform: whoever is signed in to WorkflowHub is
+ * signed in here. Without a platform login (local development), the refresh cookie is used.
  */
 export function startSession(): Promise<TokenResponse | null> {
-  return exclusive(async () => {
-    const token = await usablePlatformToken();
-    if (token && isNewPlatformLogin(token)) {
-      const data = await exchangePlatformToken(token);
-      if (data) return data;
-      return cookieRefresh();
-    }
-    const data = await cookieRefresh();
-    if (data || !token) return data;
-    return exchangePlatformToken(token);
-  });
+  return exclusive(async () => (await platformSignIn()) ?? cookieRefresh());
 }
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -164,6 +156,11 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
 
   if (res.status === 401 && !opts.noRetry && !path.startsWith("/auth/")) {
     const refreshed = await refreshSession();
+    if (refreshed && sessionUserId && refreshed.user.id !== sessionUserId) {
+      // Someone else signed in to the platform meanwhile: never mix their data into this page.
+      window.location.reload();
+      return new Promise<T>(() => {});
+    }
     if (refreshed) return api<T>(path, { ...opts, noRetry: true });
     onSessionExpired?.();
   }

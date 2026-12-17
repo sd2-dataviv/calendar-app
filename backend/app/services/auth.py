@@ -65,20 +65,42 @@ def register(db: Session, data: RegisterIn) -> IssuedTokens:
     return tokens
 
 
+def _find_platform_user(db: Session, ident: PlatformIdentity) -> User | None:
+    user = db.scalar(select(User).where(User.platform_id == ident.sub))
+    if user is not None:
+        if ident.email and ident.email != user.email:
+            # The platform e-mail changed: follow it, unless another row already has it.
+            if db.scalar(select(User.id).where(User.email == ident.email)) is None:
+                user.email = ident.email
+                db.commit()
+        return user
+    user = db.scalar(select(User).where(User.email == ident.email)) if ident.email else None
+    if user is None:
+        return None
+    if user.platform_id is not None:
+        raise ConflictError("This email belongs to another platform account", code="platform_email_taken")
+    user.platform_id = ident.sub  # an account from before platform sign-in
+    db.commit()
+    return user
+
+
 def platform_user(db: Session, ident: PlatformIdentity, timezone: str | None = None) -> User:
     """The My Calendar user for a verified platform identity, created on first sight.
 
-    A provisioned account gets a random password nobody knows: it is reached through the platform
-    (or after the user sets a password), never guessed into. Disabled accounts are refused.
+    A provisioned account gets a random password nobody knows: it is only reached through the
+    platform. Disabled accounts are refused.
     """
-    email = ident.email
-    if not email or "@" not in email or len(email) > 320:
-        # The e-mail is the only join key between a platform account and a user row.
-        raise ConflictError("Platform account has no usable email address", code="platform_no_email")
-    user = db.scalar(select(User).where(User.email == email))
+    user = _find_platform_user(db, ident)
     if user is None:
+        email = ident.email
+        if "@" not in email or len(email) > 320:
+            # Sharing, invitations and reminders all need an address.
+            raise ConflictError("Platform account has no usable email address", code="platform_no_email")
         name = (ident.name or email.split("@")[0])[:120]
-        user = User(email=email, password_hash=hash_password(secrets.token_urlsafe(32)), full_name=name)
+        user = User(
+            email=email, platform_id=ident.sub, full_name=name,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+        )
         user.preferences = UserPreferences(timezone=timezone or "UTC")
         db.add(user)
         try:
@@ -86,7 +108,7 @@ def platform_user(db: Session, ident: PlatformIdentity, timezone: str | None = N
         except IntegrityError:
             # Two first requests raced; the other one created the row.
             db.rollback()
-            user = db.scalar(select(User).where(User.email == email))
+            user = _find_platform_user(db, ident)
             if user is None:
                 raise
         else:
@@ -97,14 +119,6 @@ def platform_user(db: Session, ident: PlatformIdentity, timezone: str | None = N
         # A disabled account outranks a valid platform login.
         raise ForbiddenError("Account is disabled", code="account_disabled")
     return user
-
-
-def platform_session(db: Session, ident: PlatformIdentity, timezone: str | None = None) -> IssuedTokens:
-    """The password-less twin of login(): the same tokens, for a verified platform identity."""
-    user = platform_user(db, ident, timezone)
-    tokens = _issue_tokens(db, user)
-    db.commit()
-    return tokens
 
 
 def login(db: Session, data: LoginIn) -> IssuedTokens:

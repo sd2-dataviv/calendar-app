@@ -704,6 +704,7 @@ function PasswordCard() {
 }
 
 export default function SettingsPage() {
+  const { data: meta } = useMeta();
   return (
     <div className="mx-auto grid max-w-3xl gap-6">
       <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
@@ -717,7 +718,7 @@ export default function SettingsPage() {
       <SharedWithMeCard />
       <ImportExportCard />
       <CategoriesCard />
-      <PasswordCard />
+      {meta && !meta.platform_login && <PasswordCard />}
     </div>
   );
 }

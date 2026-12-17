@@ -155,8 +155,7 @@ export default function AssistantPage() {
         <Sparkles className="mx-auto size-8 text-muted-foreground" />
         <h1 className="text-xl font-semibold">The assistant isn&apos;t set up</h1>
         <p className="text-sm text-muted-foreground">
-          Point the server at an Ollama model with tool calling (OLLAMA_URL and OLLAMA_MODEL) to turn it on. Meanwhile,
-          “Find a time” in the event dialog suggests free slots.
+          Add an INSTAVIV LLM API key on the server (LLM_API_KEY) to turn it on. Meanwhile, “Find a time” in the event dialog suggests free slots.
         </p>
       </div>
     );
@@ -275,7 +274,7 @@ export default function AssistantPage() {
         )}
       </form>
       <p className="-mt-2 text-xs text-muted-foreground">
-        Runs on your own model server, so answers can take up to a minute.
+        Answers come from the INSTAVIV LLM. Check anything important before you confirm it.
       </p>
     </div>
   );

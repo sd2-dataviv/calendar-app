@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT = HERE / "build" / "my-calendar-workflowhub.zip"
+OUT = HERE / "build" / "my-calendar-instavivai.zip"
 ENV_FILE = HERE / ".env"
 
 MAX_FILES = 10_000
@@ -51,7 +51,18 @@ def ensure_env() -> str:
     text = ENV_FILE.read_text(encoding="utf-8")
     if "__RANDOM_DB_PASSWORD__" in text or "__RANDOM_JWT_SECRET__" in text:
         sys.exit(f"{ENV_FILE} still has placeholder values")
-    return text.replace("\r\n", "\n")
+    text = text.replace("\r\n", "\n")
+
+    def names(t: str) -> dict[str, str]:
+        return dict(line.split("=", 1) for line in t.splitlines() if "=" in line and not line.startswith("#"))
+
+    values, wanted = names(text), names((HERE / "env.template").read_text(encoding="utf-8"))
+    missing = sorted(wanted.keys() - values.keys())
+    if missing:
+        sys.exit(f"{ENV_FILE} was made from an older template; it lacks: {', '.join(missing)}")
+    if not values["LLM_API_KEY"].strip():
+        print(f"WARNING: LLM_API_KEY is empty in {ENV_FILE}: the assistant will be switched off")
+    return text
 
 
 def main() -> None:

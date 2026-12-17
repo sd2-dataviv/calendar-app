@@ -8,7 +8,7 @@ Two ways a request can prove who it is on behalf of the platform:
 * An **X-Wfh-User** header, added by WorkflowHub when an AI agent or another app calls our API as a
   user. It is an HS256 JWT signed with ``WFH_APP_API_SECRET``; without that secret it is refused.
 
-The e-mail address is the join key between a platform account and a My Calendar user.
+The platform's `sub` is the join key between a platform account and a My Calendar user.
 Tokens are never logged.
 """
 import logging
@@ -90,6 +90,25 @@ def verify_platform_token(token: str) -> PlatformIdentity | None:
     return ident
 
 
+def password_login(email: str, password: str) -> str | None:
+    """Check platform credentials; returns the platform token, or None when they are wrong."""
+    url = settings.wfh_auth_service_url.rstrip("/") + "/users/login"
+    try:
+        r = httpx.post(url, json={"email": email, "password": password}, timeout=10)
+    except httpx.HTTPError as exc:
+        log.warning("[SSO] auth service unreachable: %s", type(exc).__name__)
+        raise UnavailableError("The platform's sign-in service is unavailable", code="auth_unavailable") from None
+    if r.status_code >= 500:
+        log.warning("[SSO] auth service error (%s)", r.status_code)
+        raise UnavailableError("The platform's sign-in service is unavailable", code="auth_unavailable")
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    token = data.get("access_token") if r.status_code == 200 and isinstance(data, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
 def decode_wfh_user(header: str) -> PlatformIdentity:
     """The user a WorkflowHub-forwarded call (agent / other app) is made for. Raises AuthError."""
     if not settings.wfh_app_api_secret:
@@ -111,12 +130,16 @@ def decode_wfh_user(header: str) -> PlatformIdentity:
 
 
 def is_own_access_token(token: str) -> bool:
-    """True when the token has the shape of this app's own access JWT (signature not checked).
+    """True when this app signed the token, even if it has expired since.
 
-    Used to avoid asking the platform about our own expired tokens.
+    Used to avoid asking the platform about our own expired tokens. Only the signature decides:
+    the platform's tokens can carry the same claims as ours (e.g. "type": "access").
     """
     try:
-        payload = jwt.decode(token, options={"verify_signature": False})
+        jwt.decode(
+            token, settings.jwt_secret, algorithms=[settings.jwt_algorithm],
+            options={"verify_exp": False, "verify_aud": False},
+        )
     except jwt.PyJWTError:
         return False
-    return isinstance(payload, dict) and payload.get("type") == "access"
+    return True

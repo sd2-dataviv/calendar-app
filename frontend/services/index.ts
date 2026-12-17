@@ -28,8 +28,8 @@ import type {
 } from "@/types";
 
 export const authService = {
-  login: (email: string, password: string) =>
-    api<TokenResponse>("/auth/login", { method: "POST", body: { email, password } }),
+  login: (email: string, password: string, timezone?: string) =>
+    api<TokenResponse>("/auth/login", { method: "POST", body: { email, password, timezone } }),
   register: (data: { email: string; password: string; full_name: string; timezone: string }) =>
     api<TokenResponse>("/auth/register", { method: "POST", body: data }),
   logout: () => api<void>("/auth/logout", { method: "POST" }),

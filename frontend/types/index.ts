@@ -63,7 +63,10 @@ export interface User {
 export interface TokenResponse {
   access_token: string;
   token_type: "bearer";
-  expires_in: number;
+  /** Null for a platform token: the platform decides. */
+  expires_in: number | null;
+  /** The access token is the WorkflowHub platform token itself; there is no refresh cookie. */
+  platform_session?: boolean;
   user: User;
 }
 
@@ -236,6 +239,8 @@ export interface ImportResult {
 export interface ServerMeta {
   email_enabled: boolean;
   assistant_enabled: boolean;
+  /** Accounts and passwords live on the platform: no sign-up or password change here. */
+  platform_login: boolean;
 }
 
 export interface TimeRange {

@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -11,6 +11,7 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { FormField } from "@/components/common/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useMeta } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { ApiError, errorMessage } from "@/lib/api";
 
@@ -27,6 +28,10 @@ type Values = z.infer<typeof schema>;
 export default function RegisterPage() {
   const { register: signUp } = useAuth();
   const router = useRouter();
+  const { data: meta } = useMeta();
+  useEffect(() => {
+    if (meta?.platform_login) router.replace("/login"); // accounts come from the platform
+  }, [meta, router]);
   const [error, setError] = useState<string | null>(null);
   const form = useForm<Values>({
     resolver: zodResolver(schema),

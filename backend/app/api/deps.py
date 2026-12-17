@@ -53,8 +53,10 @@ def get_current_user(
             if user is None or not user.is_active:
                 raise AuthError("Invalid or expired token", code="invalid_token")
             return user
-        # Not ours: a platform token (a JWT) sent as Bearer, the WorkflowHub convention for direct calls.
-        if settings.platform_sso_enabled and token.count(".") == 2 and not platform.is_own_access_token(token):
+        # Not ours: a platform token sent as Bearer, as our own pages do on WorkflowHub. Elsewhere,
+        # anything that isn't even a JWT is refused without asking the platform.
+        maybe_platform = settings.platform_login or token.count(".") == 2
+        if settings.platform_sso_enabled and maybe_platform and not platform.is_own_access_token(token):
             ident = platform.verify_platform_token(token)
             if ident is not None:
                 return platform_user(db, ident)

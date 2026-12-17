@@ -1,12 +1,11 @@
-"""WorkflowHub Platform SSO: exchange a platform token for a My Calendar session.
+"""WorkflowHub Platform SSO: sign in with the platform token the gate hands to the page.
 
 Mounted at /api (outside /api/v1) because WorkflowHub looks for exactly
 GET /api/auth/platform-config and POST /api/auth/platform-session.
 
-platform-session is the password-less twin of /api/v1/auth/login: it returns the same TokenOut
-and sets the same refresh cookie (through the same helper), so nothing downstream can tell an
-SSO session from a password one. It is a separate endpoint, not a branch of /login, because
-it fires on page loads and must not use up the login rate limit.
+The platform token is the session. This endpoint checks it, creates the user on a first visit
+and returns the user's profile; from then on the browser sends the token as Bearer on every call.
+It is separate from /login because it fires on page loads and must not use up the login rate limit.
 
 TRUST: the browser only relays the token. The identity comes from the platform's auth service.
 """
@@ -16,13 +15,11 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import DbSession
-from app.api.v1.auth import _token_response
+from app.api.v1.auth import platform_token_response
 from app.core.config import settings
-from app.core.errors import AuthError, NotFoundError
+from app.core.errors import NotFoundError
 from app.schemas.auth import TokenOut
 from app.schemas.common import TimeZoneName
-from app.services import auth as auth_service
-from app.services import platform
 
 log = logging.getLogger("calendar.sso")
 
@@ -46,9 +43,6 @@ def platform_session(data: PlatformSessionIn, response: Response, db: DbSession)
     """Turn a verified platform login into a My Calendar session (auto-provisioned by e-mail)."""
     if not settings.platform_sso_enabled:
         raise NotFoundError("Platform SSO is not enabled")
-    ident = platform.verify_platform_token(data.token)
-    if ident is None:
-        raise AuthError("Invalid or expired platform session", code="invalid_platform_token")
-    tokens = auth_service.platform_session(db, ident, data.timezone)
-    log.info("[SSO] session issued for user id=%s", tokens.user.id)
-    return _token_response(response, tokens)
+    result = platform_token_response(response, db, data.token.strip(), data.timezone)
+    log.info("[SSO] session started for user id=%s", result.user.id)
+    return result

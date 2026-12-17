@@ -5,7 +5,7 @@ from datetime import timedelta
 from app.models import User
 from app.services import assistant as assistant_module
 from app.services.assistant import Assistant
-from app.services.ollama import OllamaError
+from app.services.llm import LLMError
 from tests.test_events import iso, make_event
 from tests.test_scheduling import at, next_monday
 from tests.test_sharing import _share
@@ -16,19 +16,22 @@ class FakeModel:
 
     def __init__(self, *replies: dict):
         self.replies = list(replies)
+        self.forced: list[bool] = []
         self.calls: list[tuple[list[dict], list | None]] = []
 
-    def __call__(self, messages, tools=None):
+    def __call__(self, messages, tools=None, *, must_call=False):
+        self.forced.append(must_call)
         self.calls.append(([dict(m) for m in messages], tools))
         reply = self.replies.pop(0)
         if "content" in reply:
             for word in reply["content"].split(" "):
-                yield {"message": {"role": "assistant", "content": word + " "}, "done": False}
-        yield {"message": {"role": "assistant", "content": "", "tool_calls": reply.get("tools", [])}, "done": True}
+                yield {"content": word + " "}
+        if reply.get("tools"):
+            yield {"tool_calls": reply["tools"]}
 
 
 def call(name, **args):
-    return {"function": {"name": name, "arguments": args}}
+    return {"id": f"call_{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
 def _run(db, api_user, model, text="Find me an hour on Monday"):
@@ -51,6 +54,7 @@ def test_finds_time_and_drafts_an_event(user, db):
 
     # The free-time result went back to the model.
     tool_msgs = [m for m in model.calls[1][0] if m["role"] == "tool"]
+    assert tool_msgs[0]["tool_call_id"] == "call_find_free_time"
     slots = json.loads(tool_msgs[0]["content"])["slots"]
     assert slots[0]["start"].startswith(at(mon, 11).date().isoformat() + "T11:00")
 
@@ -61,9 +65,41 @@ def test_finds_time_and_drafts_an_event(user, db):
     # Nothing was written: the user confirms the card through the normal API.
     assert user.post("/events", json=proposal["event"]).status_code == 201
 
-    system = model.calls[0][0][0]
-    assert system["role"] == "system" and "UTC" in system["content"] and "Personal (default)" in system["content"]
+    # The briefing travels in the user's message: the INSTAVIV LLM drops system messages.
+    (first,) = model.calls[0][0]
+    assert first["role"] == "user" and first["content"].endswith("Find me an hour on Monday")
+    assert "UTC" in first["content"] and "Personal (default)" in first["content"]
     assert model.calls[0][1] is assistant_module.TOOLS
+
+
+def test_briefing_spells_out_the_week_and_month(user, db, monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(assistant_module, "utcnow", lambda: datetime(2026, 12, 16, 10, tzinfo=UTC))  # a Wednesday
+    bot = Assistant(db, db.get(User, user.user["id"]))
+    text = bot.briefing()
+    assert "This week is 2026-12-13T00:00:00+00:00 to 2026-12-20T00:00:00+00:00" in text  # Sunday start
+    assert "This month is 2026-12-01T00:00:00+00:00 to 2027-01-01T00:00:00+00:00" in text
+    bot.user.preferences.week_start = 1
+    assert "This week is 2026-12-14T00:00:00+00:00 to 2026-12-21T00:00:00+00:00" in bot.briefing()
+
+
+def test_repeating_draft_starts_on_a_matching_day(user, db):
+    mon = next_monday()
+    saturday = at(mon, 10) - timedelta(days=2)
+    model = FakeModel(
+        {"tools": [call("propose_event", title="Team sync", start=iso(saturday),
+                        end=iso(saturday + timedelta(minutes=30)), recurrence="FREQ=WEEKLY;BYDAY=MO")]},
+        {"content": ""},
+    )
+    events = _run(db, user, model, "Every Monday at 10am: team sync")
+    proposal = next(e["proposal"] for e in events if e["type"] == "proposal")
+    assert proposal["when"].startswith("Mon ") and "10:00 AM – 10:30 AM" in proposal["when"]
+    # What gets saved is what the card says.
+    saved = user.post("/events", json=proposal["event"]).json()
+    assert saved["start_at"].startswith(at(mon, 10).strftime("%Y-%m-%dT%H:%M"))
+    # A card without closing words from the model still gets a useful answer.
+    assert "drafted" in events[-1]["content"]
 
 
 def test_draft_reports_conflicts_and_bad_arguments(user, db):
@@ -134,17 +170,49 @@ def test_step_budget_forces_an_answer(user, db, monkeypatch):
     assert model.calls[2][1] is None  # the last turn gets no tools
 
 
+def test_endless_lookups_still_end_with_an_answer(user, db, monkeypatch):
+    """The model repeats a lookup, and even calls a tool in the last turn, where it is offered none."""
+    monkeypatch.setattr(assistant_module.settings, "assistant_max_steps", 2)
+    loop = {"tools": [call("get_tasks")]}
+    model = FakeModel(loop, loop, loop)
+    events = _run(db, user, model)
+    assert events[-1]["type"] == "message" and events[-1]["content"]
+    assert sum(e["type"] == "tool" for e in events) == 2
+    results = [json.loads(m["content"]) for m in model.calls[2][0] if m["role"] == "tool"]
+    assert "tasks" in results[0] and "already made this exact call" in results[1]["note"]
+
+
+def test_claiming_an_undrafted_event_is_corrected_once(user, db):
+    mon = next_monday()
+    draft = {"tools": [call("propose_event", title="Lunch", start=iso(at(mon, 13)), end=iso(at(mon, 14)))]}
+    model = FakeModel({"content": "I drafted a lunch for Monday."}, draft, {"content": "I've drafted Lunch."})
+    events = _run(db, user, model, "Book lunch on Monday at 1pm")
+    assert "nothing has been drafted" in model.calls[1][0][-1]["content"]
+    assert not any("I drafted a lunch" in str(m["content"]) for m in model.calls[1][0])
+    assert model.forced == [False, True, False]
+    assert sum(e["type"] == "proposal" for e in events) == 1
+    assert [e["content"] for e in events if e["type"] == "message"] == ["I've drafted Lunch."]
+
+    # Still claiming it: the user is told the truth, and there's no loop.
+    model = FakeModel({"content": "I've booked it."}, {"content": "I've booked it."})
+    events = _run(db, user, model)
+    assert "couldn't prepare that draft" in events[-1]["content"] and len(model.calls) == 2
+    # An offer is not a claim.
+    model = FakeModel({"content": "You're free at 1. Would you like me to draft it?"})
+    assert _run(db, user, model)[-1]["type"] == "message" and len(model.calls) == 1
+
+
 def test_model_errors_become_an_error_event(user, db):
     def broken(messages, tools=None):
-        raise OllamaError("down")
+        raise LLMError("down", 402)
         yield  # pragma: no cover
 
     events = _run(db, user, broken)
-    assert events[-1]["type"] == "error"
+    assert events[-1]["type"] == "error" and "credits" in events[-1]["message"]
 
 
 def test_chat_endpoint_streams_ndjson(user, monkeypatch):
-    monkeypatch.setattr(assistant_module.settings, "ollama_url", "http://ollama.test")
+    monkeypatch.setattr(assistant_module.settings, "llm_api_key", "test-key")
     monkeypatch.setattr(assistant_module, "chat_stream", FakeModel({"content": "Hello there"}))
     r = user.post("/assistant/chat", json={"messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200
@@ -156,7 +224,7 @@ def test_chat_endpoint_streams_ndjson(user, monkeypatch):
 
 
 def test_chat_endpoint_disabled(user, monkeypatch):
-    monkeypatch.setattr(assistant_module.settings, "ollama_url", "")
+    monkeypatch.setattr(assistant_module.settings, "llm_api_key", "")
     r = user.post("/assistant/chat", json={"messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 503 and r.json()["error"]["code"] == "assistant_disabled"
     assert user.client.get("/api/v1/meta").json()["assistant_enabled"] is False

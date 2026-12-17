@@ -1,7 +1,8 @@
 from fastapi import APIRouter, status
 
 from app.api.deps import CurrentUser, DbSession
-from app.core.errors import AppError
+from app.core.config import settings
+from app.core.errors import AppError, ForbiddenError
 from app.schemas.user import PasswordChange, PreferencesOut, PreferencesUpdate, UserOut, UserUpdate
 from app.services import auth as auth_service
 
@@ -51,4 +52,6 @@ def update_preferences(data: PreferencesUpdate, user: CurrentUser, db: DbSession
 
 @router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
 def change_password(data: PasswordChange, user: CurrentUser, db: DbSession):
+    if settings.platform_login:
+        raise ForbiddenError("Change your password on the platform", code="platform_managed")
     auth_service.change_password(db, user, data.current_password, data.new_password)

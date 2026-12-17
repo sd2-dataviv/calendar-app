@@ -44,19 +44,24 @@ class Settings(BaseSettings):
     # ICS import
     ics_max_bytes: int = 5 * 1024 * 1024
 
-    # Scheduling assistant: an Ollama server with a tool-calling model. Empty URL disables it.
-    ollama_url: str = ""
-    ollama_model: str = "gpt-oss:20b"
-    ollama_think: str = "low"  # reasoning effort for models that think: low | medium | high | "" (off)
-    ollama_keep_alive: str = "30m"
-    ollama_num_ctx: int = 16384
-    ollama_timeout_seconds: int = 180
+    # Scheduling assistant: an OpenAI-compatible LLM with tool calling. An empty key disables it.
+    llm_base_url: str = "https://llm.instavivai.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "auto"
+    llm_max_tokens: int = 2048  # the most the INSTAVIV LLM allows; its default of 512 cuts answers short
+    llm_timeout_seconds: int = 180
+    # Second way to LLM_BASE_URL's server when its public address can't be reached: a host name or IP to
+    # connect to instead. The certificate is still checked against the host in LLM_BASE_URL.
+    llm_fallback_host: str = ""
     assistant_max_steps: int = 6
 
     # WorkflowHub platform integration. WorkflowHub injects these into every service at start;
     # the defaults only matter when the app runs outside the platform.
-    wfh_auth_service_url: str = "http://192.168.0.84:5001/api"
+    wfh_auth_service_url: str = "http://localhost:5001/api"
     wfh_auth_mode: str = "platform"  # "none" turns platform sign-in off
+    # True on WorkflowHub: the login form takes platform credentials and there are no local passwords
+    # (no sign-up, no password change), so nobody can pre-register someone else's e-mail here.
+    platform_login: bool = False
     wfh_app_api_secret: str = ""  # verifies X-Wfh-User on calls from agents / other apps
     wfh_app_api_audience: str = ""
     wfh_token_cache_seconds: int = 60
@@ -67,7 +72,7 @@ class Settings(BaseSettings):
 
     @property
     def assistant_enabled(self) -> bool:
-        return bool(self.ollama_url and self.ollama_model)
+        return bool(self.llm_base_url and self.llm_model and self.llm_api_key.strip())
 
     @property
     def email_enabled(self) -> bool:

@@ -18,10 +18,14 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: NormalizedEmail
     password: str = Field(min_length=1, max_length=128)
+    # Used only when a platform user's first visit goes through the login form.
+    timezone: TimeZoneName | None = None
 
 
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    expires_in: int
+    expires_in: int | None  # None for a platform token: the platform decides
+    # True when access_token is the WorkflowHub platform token itself (there is no refresh cookie).
+    platform_session: bool = False
     user: UserOut

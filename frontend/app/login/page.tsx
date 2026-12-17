@@ -11,6 +11,7 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { FormField } from "@/components/common/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useMeta } from "@/hooks/queries";
 import { useAuth } from "@/hooks/use-auth";
 import { errorMessage } from "@/lib/api";
 
@@ -23,6 +24,7 @@ type Values = z.infer<typeof schema>;
 export default function LoginPage() {
   const { login } = useAuth();
   const router = useRouter();
+  const { data: meta } = useMeta();
   const [error, setError] = useState<string | null>(null);
   const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: { email: "", password: "" } });
 
@@ -37,7 +39,7 @@ export default function LoginPage() {
   });
 
   return (
-    <AuthShell title="Welcome back" subtitle="Sign in to your calendar">
+    <AuthShell title="Welcome back" subtitle={meta?.platform_login ? "Sign in with your Instaviv account" : "Sign in to your calendar"}>
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <FormField label="Email" htmlFor="email" error={form.formState.errors.email?.message}>
           <Input id="email" type="email" autoComplete="email" autoFocus {...form.register("email")} />
@@ -54,12 +56,14 @@ export default function LoginPage() {
           {form.formState.isSubmitting ? "Signing in…" : "Sign in"}
         </Button>
       </form>
-      <p className="text-center text-sm text-muted-foreground">
-        No account?{" "}
-        <Link href="/register" className="font-medium text-primary hover:underline">
-          Create one
-        </Link>
-      </p>
+      {meta && !meta.platform_login && (
+        <p className="text-center text-sm text-muted-foreground">
+          No account?{" "}
+          <Link href="/register" className="font-medium text-primary hover:underline">
+            Create one
+          </Link>
+        </p>
+      )}
     </AuthShell>
   );
 }

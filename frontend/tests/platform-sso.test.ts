@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getAccessToken, refreshSession, setAccessToken, startSession } from "@/lib/api";
-import { PLATFORM_SESSION_URL, rememberSignOut } from "@/lib/platform-sso";
+import { PLATFORM_SESSION_URL, rememberSignOut, storeLoginToken } from "@/lib/platform-sso";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -42,13 +42,8 @@ describe("WorkflowHub platform sign-in", () => {
     expect(urls()).toEqual([PLATFORM_SESSION_URL]);
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ token: PLATFORM_TOKEN });
     expect(getAccessToken()).toBe("sso-session");
-    // Only a short mark of the token is remembered.
+    // The gate hands the token over on every page load, so it isn't stored.
     expect(JSON.stringify(localStorage)).not.toContain(PLATFORM_TOKEN);
-
-    // Next page load, same platform login: the cookie session is reused.
-    fetchMock.mockClear();
-    await startSession();
-    expect(urls()).toEqual([expect.stringMatching(/\/auth\/refresh$/)]);
   });
 
   it("reads #sso_token and removes it from the address bar", async () => {
@@ -60,17 +55,34 @@ describe("WorkflowHub platform sign-in", () => {
     expect(window.location.pathname).toBe("/dashboard");
   });
 
-  it("falls back to the platform when the cookie session has ended", async () => {
+  it("takes the current platform login after a 401, but never the refused token again", async () => {
     vi.useFakeTimers();
-    window.__wfhSsoToken = PLATFORM_TOKEN;
+    setAccessToken(PLATFORM_TOKEN);
+    window.__wfhSso = { token: async () => PLATFORM_TOKEN };
     fetchMock.mockImplementation((url: string) =>
       Promise.resolve(url === PLATFORM_SESSION_URL ? json(200, tokenBody("again")) : json(401, { error: {} })),
     );
     const p = refreshSession();
     await vi.runAllTimersAsync();
     vi.useRealTimers();
-    await expect(p).resolves.toMatchObject({ access_token: "again" });
-    expect(urls().at(-1)).toBe(PLATFORM_SESSION_URL);
+    await expect(p).resolves.toBeNull();
+    expect(urls()).not.toContain(PLATFORM_SESSION_URL);
+
+    setAccessToken(PLATFORM_TOKEN);
+    window.__wfhSso = { token: async () => PLATFORM_TOKEN.replace("aaaa", "bbbb") };
+    await expect(refreshSession()).resolves.toMatchObject({ access_token: "again" });
+  });
+
+  it("keeps a login-form session across reloads until sign-out", async () => {
+    storeLoginToken("form.login.token");
+    fetchMock.mockImplementation(async () => json(200, tokenBody("form.login.token")));
+    await expect(startSession()).resolves.toMatchObject({ access_token: "form.login.token" });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).token).toBe("form.login.token");
+
+    await rememberSignOut();
+    fetchMock.mockClear();
+    await startSession();
+    expect(urls()).not.toContain(PLATFORM_SESSION_URL);
   });
 
   it("does not sign straight back in after the user signs out", async () => {

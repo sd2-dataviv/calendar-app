@@ -23,7 +23,7 @@ A full-stack calendar web app for personal and professional scheduling. It has i
 **Phase 3** adds:
 - Calendar sharing with other users, as free/busy only, view or edit.
 - "Find a time": free-slot suggestions that respect working hours and the free/busy of people who shared their calendar with you.
-- A scheduling assistant on a local LLM (Ollama). It reads your calendar and drafts events, moves and tasks; nothing changes until you confirm a card.
+- A scheduling assistant on the INSTAVIV LLM (or any OpenAI-compatible API). It reads your calendar and drafts events, moves and tasks; nothing changes until you confirm a card.
 - Analytics: time booked, meetings, focus time, task completion and breakdowns, each compared with the previous period.
 - Advanced notification preferences: e-mail and pop-up per alert type, quiet hours, task reminder lead time, a daily agenda and a weekly report.
 
@@ -177,13 +177,15 @@ The spec's `MonthView`, `WeekView`, `DayView` and `YearView` are FullCalendar vi
 - The dashboard and search include calendars shared with you to view or edit. Analytics and conflict checks count only your own calendars.
 
 ### Scheduling assistant
-- `POST /assistant/chat` runs a tool-calling loop on an Ollama model (default `gpt-oss:20b` with `think: low`) and streams progress as NDJSON: steps, tool calls, draft text, proposals and the final answer.
+- `POST /assistant/chat` runs a tool-calling loop on an OpenAI-compatible LLM (default: INSTAVIV LLM, model `auto`) and streams progress as NDJSON: steps, tool calls, draft text, proposals and the final answer.
+- The instructions (date, working hours, rules) go inside the user message: the INSTAVIV LLM drops `system` messages.
+- If the model says it drafted something without calling a tool, it is made to call one; failing that, the user is told nothing was drafted.
 - Tools are scoped to the signed-in user and use the API's own access rules:
   - `get_events`, `find_free_time`, `get_tasks`, `get_time_report` read your data;
   - `propose_event`, `propose_reschedule`, `propose_task` return proposal cards.
 - The model can't write anything. The user applies a card through the normal API.
-- A turn takes roughly 15–60 s on a 20B model. Each turn makes at most `ASSISTANT_MAX_STEPS` tool rounds, then the model must answer.
-- Calendar text is passed to the model as data, and the system prompt tells it so. The assistant only drafts changes, so injected text in an event title can't change anything by itself.
+- On the INSTAVIV LLM a turn takes roughly 6–32 s with `gpt-oss:20b` and 3–11 s with `auto`. Each turn makes at most `ASSISTANT_MAX_STEPS` tool rounds, then the model must answer.
+- Calendar text is passed to the model as data, and its instructions say so. The assistant only drafts changes, so injected text in an event title can't change anything by itself.
 
 ### Free time and analytics
 - `GET /availability` subtracts busy time (timed, non-cancelled events; all-day events don't block) from your working hours. It returns up to three spread-out slots a day, plus the free periods.
@@ -285,10 +287,12 @@ All settings come from `.env`. See [.env.example](.env.example).
 | `SMTP_FROM` | `My Calendar <no-reply@…>` | Sender address |
 | `SMTP_STARTTLS` / `SMTP_SSL` | `false` / `false` | Use one of them with a real provider (port 587 / 465) |
 | `APP_URL` | `http://localhost:3000` | Base for links inside e-mails |
-| `OLLAMA_URL` | empty | Ollama server for the assistant, e.g. `http://localhost:11434`. Empty turns the assistant off. |
-| `OLLAMA_MODEL` | `gpt-oss:20b` | Any Ollama model that supports tool calling |
-| `OLLAMA_THINK` | `low` | Reasoning effort for thinking models (`low` / `medium` / `high`; empty = off). `low` is several times faster. |
-| `OLLAMA_KEEP_ALIVE` / `OLLAMA_NUM_CTX` / `OLLAMA_TIMEOUT_SECONDS` | `30m` / `16384` / `180` | Keep the model loaded between turns; context size; per-request timeout |
+| `LLM_BASE_URL` | `https://llm.instavivai.com/v1` | OpenAI-compatible API with tool calling |
+| `LLM_API_KEY` | empty | Key from https://frontend.instavivai.com → Settings → API Keys. Empty turns the assistant off. |
+| `LLM_MODEL` | `auto` | Model name |
+| `LLM_FALLBACK_HOST` | empty | Host to connect to if `LLM_BASE_URL`'s address can't be reached (`host.docker.internal` on WorkflowHub). TLS is still checked against `LLM_BASE_URL`'s host. |
+| `LLM_MAX_TOKENS` / `LLM_TIMEOUT_SECONDS` | `2048` / `180` | Longest answer (2048 is the INSTAVIV LLM's limit); per-request timeout |
+| `PLATFORM_LOGIN` | `false` | `true` on WorkflowHub: the login form takes platform credentials; no sign-up or local passwords |
 | `ASSISTANT_MAX_STEPS` | `6` | Tool rounds per turn before the model must answer |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000/api/v1` | Inlined into the frontend at build time |
 
@@ -311,22 +315,27 @@ docker compose exec backend alembic upgrade head
 | `docker-compose.yml` | `frontend` (nginx, the only published port) → `nextjs` + `backend`; `worker`, `beat`, `db`, `redis` |
 | `gateway/` | nginx: the website and `/api/…` on one address; NDJSON streaming for the assistant |
 | `env.template` | Runtime settings; becomes the zip's `.env` |
-| `build_zip.py` | Builds `deploy/workflowhub/build/my-calendar-workflowhub.zip` |
+| `build_zip.py` | Builds `deploy/workflowhub/build/my-calendar-instavivai.zip` |
 
 ```bash
 python deploy/workflowhub/build_zip.py
 ```
 
 The first run writes `deploy/workflowhub/.env` with a random database password and JWT secret.
+Put your INSTAVIV LLM key after `LLM_API_KEY=` in it and run the script again; without a key the
+assistant is off.
 Later runs reuse it, so re-uploads keep the same secrets. The file is git-ignored. The zip
 contains this `.env`, so treat the zip as a secret.
 
 **Platform sign-in (SSO).** `GET /api/auth/platform-config` reports `{"sso_enabled": true}`, so
 WorkflowHub puts its gate in front of the app. On page load the frontend takes the platform token
-from the gate (`window.__wfhSso`, `#sso_token=`). It sends the token to
-`POST /api/auth/platform-session`. The backend checks the token with `WFH_AUTH_SERVICE_URL`, creates
-the user by e-mail if needed, and returns the same session as a password login. Every failure path
-fails closed. Signing out of the app is remembered for that platform login.
+from the gate (`window.__wfhSso`, `#sso_token=`) and sends it to `POST /api/auth/platform-session`.
+The backend checks it with `WFH_AUTH_SERVICE_URL` (injected by WorkflowHub) and creates the user on
+a first visit, keyed by the platform's `sub` in `users.platform_id`. The platform token is the
+session: the browser sends it as Bearer on every call and the backend re-checks it, with a
+60-second cache, so signing out of the platform ends the session here too. Every failure path fails
+closed. With `PLATFORM_LOGIN=true` the fallback login form takes platform credentials. Signing out
+of the app is remembered for that platform login.
 
 **Shared API.** After uploading, open the app → Sharing → Agent access (MCP) → Expose to agents.
 Calls from agents and other apps carry `X-Wfh-User`, a JWT signed with `WFH_APP_API_SECRET`.

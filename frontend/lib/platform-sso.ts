@@ -3,11 +3,12 @@
  *
  * WorkflowHub's gate stands in front of the app and adds `window.__wfhSso` to the page, which
  * hands over the user's current platform token (from `#sso_token=` on the first visit, from the
- * gate's cookie after that). We POST that token to our backend, which checks it with the
- * platform's auth service and returns a normal My Calendar session: the same response as a
- * password login. Outside the platform there is no token and nothing here does anything.
+ * gate's cookie after that). That token IS the session: our backend checks it with the
+ * platform's auth service, and the app then sends it as Bearer on every call. Outside the
+ * platform there is no token and nothing here does anything.
  *
- * Only the last 24 characters of a token are ever stored ("marks"), never a whole token.
+ * A token is only kept in storage when it came from the login form (the gate can't hand that one
+ * back after a reload). A sign-out remembers just the last 24 characters, a "mark".
  */
 import { API_URL } from "@/lib/api-url";
 import { browserTimeZone } from "@/lib/datetime";
@@ -24,7 +25,7 @@ declare global {
 export const PLATFORM_SESSION_URL = `${API_URL.replace(/\/v\d+$/, "")}/auth/platform-session`;
 
 const SIGNED_OUT_KEY = "wfh_sso_signed_out"; // the platform login the user signed out of
-const LAST_KEY = "wfh_sso_last"; // the platform login our current session came from
+const TOKEN_KEY = "platform_token"; // a platform token obtained through the login form
 
 export const tokenMark = (t: string | null | undefined) => (t ? t.slice(-24) : null);
 
@@ -80,20 +81,42 @@ export async function platformToken(): Promise<string | null> {
   return token;
 }
 
-/** A platform token we may sign in with: null when there is none or the user signed out of it. */
-export async function usablePlatformToken(): Promise<string | null> {
+/** The gate's token, or null when there is none or the user signed out of that platform login. */
+async function usableGateToken(): Promise<string | null> {
   const token = await platformToken();
   if (!token || tokenMark(token) === stored(SIGNED_OUT_KEY)) return null;
   return token;
 }
 
-/** True when the platform login differs from the one our current session came from. */
-export function isNewPlatformLogin(token: string): boolean {
-  return tokenMark(token) !== stored(LAST_KEY);
+/** Keep (or, with null, drop) a platform token obtained through the login form. */
+export function storeLoginToken(token: string | null) {
+  store(TOKEN_KEY, token);
 }
 
-/** Exchange a platform token for a session. Null when refused (bad token, disabled account…). */
-export async function exchangePlatformToken(token: string): Promise<TokenResponse | null> {
+/**
+ * Sign in with the platform: whoever is signed in there right now, else the token from an earlier
+ * login-form sign-in. `refused` is a token the API just answered 401 to; it isn't tried again.
+ */
+export async function platformSignIn(refused?: string | null): Promise<TokenResponse | null> {
+  const gate = await usableGateToken();
+  if (gate && gate !== refused) {
+    const data = await exchangePlatformToken(gate);
+    if (data) {
+      storeLoginToken(null);
+      return data;
+    }
+  }
+  const saved = stored(TOKEN_KEY);
+  if (!saved || saved === gate) return null;
+  if (saved !== refused) {
+    const data = await exchangePlatformToken(saved);
+    if (data) return data;
+  }
+  return null;
+}
+
+/** Have the backend check a platform token and return its user. Null when refused (bad token, disabled account…). */
+async function exchangePlatformToken(token: string): Promise<TokenResponse | null> {
   try {
     const res = await fetch(PLATFORM_SESSION_URL, {
       method: "POST",
@@ -105,10 +128,7 @@ export async function exchangePlatformToken(token: string): Promise<TokenRespons
       console.warn("[SSO] platform sign-in refused:", res.status);
       return null;
     }
-    const data = (await res.json()) as TokenResponse;
-    store(LAST_KEY, tokenMark(token));
-    store(SIGNED_OUT_KEY, null);
-    return data;
+    return (await res.json()) as TokenResponse;
   } catch (e) {
     console.warn("[SSO] platform sign-in failed:", e instanceof Error ? e.message : e);
     return null;
@@ -117,11 +137,12 @@ export async function exchangePlatformToken(token: string): Promise<TokenRespons
 
 /** Sign out of THIS app: the same platform login won't sign in again; a new one will. */
 export async function rememberSignOut() {
-  const mark = tokenMark(await platformToken()) ?? stored(LAST_KEY);
+  const mark = tokenMark(await platformToken());
   if (mark) store(SIGNED_OUT_KEY, mark);
+  storeLoginToken(null);
 }
 
-/** A deliberate password sign-in lifts an earlier sign-out. */
+/** Signing in through the form lifts an earlier sign-out. */
 export function forgetSignOut() {
   store(SIGNED_OUT_KEY, null);
 }
